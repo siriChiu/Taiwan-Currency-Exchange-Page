@@ -1,3 +1,11 @@
+# Corewise Currency · dev
+
+新版應用程式位於 [currency/](currency/README.md)。在該目錄執行 `npm ci` 和 `npm run dev` 可啟動本機測試。`npm run check:dev` 會產生獨立的開發用 Cloudflare Worker 並執行部署預演。測試站只使用瀏覽器中的示範資料，未接通實際扣款及行情。
+
+本分支保留原始 Streamlit 程式供參考。以下為原專案說明。
+
+---
+
 # Scraped Currency Data
 
 This Streamlit application scrapes currency exchange rates from the Bank of Taiwan and displays them in a user-friendly format.

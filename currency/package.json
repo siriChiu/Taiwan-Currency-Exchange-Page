@@ -1,0 +1,41 @@
+{
+  "name": "corewise-currency",
+  "private": true,
+  "version": "1.0.0-dev.1",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "worker:dev": "wrangler dev",
+    "check:worker": "wrangler deploy --dry-run",
+    "offline": "vite build --mode offline",
+    "test:ui": "npm run offline && node tests/app-browser.mjs && node tests/board-browser.mjs && node tests/kiosk-browser.mjs",
+    "verify": "npm run build && npm test && npm run check:worker && npm run test:ui",
+    "build:dev": "tsc --noEmit && npm run offline && node scripts/dev-worker.mjs",
+    "check:dev": "npm run build:dev && wrangler deploy --dry-run --config wrangler.dev.jsonc"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.55.0",
+    "flag-icons": "^7.3.2",
+    "lucide-react": "0.525.0",
+    "qrcode": "^1.5.4",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250901.0",
+    "@playwright/test": "^1.55.0",
+    "@types/node": "^22.15.0",
+    "@types/qrcode": "^1.5.5",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^5.0.0",
+    "tsx": "^4.20.3",
+    "typescript": "~5.9.2",
+    "vite": "^7.1.0",
+    "vite-plugin-singlefile": "^2.3.0",
+    "wrangler": "^4.32.0"
+  }
+}

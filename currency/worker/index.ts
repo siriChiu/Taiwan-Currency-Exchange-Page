@@ -1,0 +1,217 @@
+import { forClaim, forView, issueChallenge, limit } from './pairing'
+import { ensure, Failure, feed, object, publication, registration, review, uuid } from './validation'
+
+export interface Env {
+  ASSETS: Fetcher
+  PAIR_REQUESTS: RateLimit
+  PAIR_READS: RateLimit
+  SUPABASE_URL: string
+  SUPABASE_ANON_KEY: string
+  SUPABASE_SERVICE_ROLE_KEY: string
+  RATES_URL?: string
+  RATES_TOKEN?: string
+  BANK_EMBLEM?: string
+}
+
+const json = (data: unknown, status = 200, fresh = false) =>
+  Response.json(data, {
+    status,
+    headers: {
+      'Cache-Control': 'private, no-store',
+      'X-Source-Fresh': fresh ? '1' : '0',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  })
+
+async function readJSON(source: Request | Response, max = 180000) {
+  ensure(Number(source.headers.get('content-length')) <= max, 413, 'too_large')
+  const reader = source.body?.getReader()
+  ensure(reader)
+  const parts: Uint8Array[] = []
+  let bytes = 0
+  while (true) {
+    const { value, done } = await reader.read()
+    if (done) break
+    bytes += value.length
+    if (bytes > max) {
+      await reader.cancel()
+      throw new Failure(413, 'too_large')
+    }
+    parts.push(value)
+  }
+  const buffer = new Uint8Array(bytes)
+  let offset = 0
+  for (const part of parts) {
+    buffer.set(part, offset)
+    offset += part.length
+  }
+  try {
+    return object(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(buffer)))
+  } catch {
+    throw new Failure(400, 'invalid')
+  }
+}
+
+function endpoint(url: string | undefined) {
+  ensure(url && /^https:\/\//.test(url), 503, 'not_configured')
+  const parsed = new URL(url)
+  ensure(!parsed.username && !parsed.password, 503, 'not_configured')
+  return parsed
+}
+function claims(token: string) {
+  try {
+    const raw = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
+    return object(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(raw), (c) => c.charCodeAt(0)))))
+  } catch {
+    throw new Failure(401, 'unauthorized')
+  }
+}
+
+async function identify(env: Env, req: Request) {
+  const auth = req.headers.get('authorization')
+  ensure(auth && /^Bearer [\w-]+\.[\w-]+\.[\w-]+$/.test(auth), 401, 'unauthorized')
+  const device = req.headers.get('x-device-id')
+  ensure(uuid(device))
+  ensure(env.SUPABASE_ANON_KEY, 503, 'not_configured')
+  const response = await fetch(endpoint(env.SUPABASE_URL).origin + '/auth/v1/user', {
+    headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: auth },
+    redirect: 'error',
+    signal: AbortSignal.timeout(8000),
+  })
+  ensure(response.status < 500 && response.status !== 429, 503, 'service_error')
+  ensure(response.ok, 401, 'unauthorized')
+  const user = object(await response.json())
+  // Read session and assurance from exactly the token that GoTrue just verified.
+  const { sub, role, session_id, aal } = claims(auth)
+  ensure(
+    uuid(user.id) && user.id === sub && role === 'authenticated' && uuid(session_id),
+    401,
+    'unauthorized',
+  )
+  ensure(typeof user.email === 'string' && user.email_confirmed_at, 403, 'unverified')
+  return { email: user.email, actor: user.id, device, sid: session_id, mfa: aal === 'aal2', mode: 'manage' }
+}
+
+async function rpc(env: Env, action: string, input: object, identity?: object) {
+  const key = env.SUPABASE_SERVICE_ROLE_KEY
+  ensure(key, 503, 'not_configured')
+  const headers = new Headers({ 'content-type': 'application/json', apikey: key })
+  if (!key.startsWith('sb_secret_')) headers.set('Authorization', 'Bearer ' + key)
+  const result = await fetch(endpoint(env.SUPABASE_URL).origin + '/rest/v1/rpc/cw_dispatch', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ action, payload: input, identity: identity ?? {} }),
+    redirect: 'error',
+    signal: AbortSignal.timeout(12000),
+  })
+  ensure(result.ok, 503, 'service_error')
+  const data = object(await result.json())
+  if (typeof data.error === 'string') {
+    const errors: Record<string, number> = {
+      unauthorized: 401,
+      not_registered: 404,
+      device_limit: 409,
+      forbidden: 403,
+      not_approved: 403,
+      expired: action.startsWith('pair_') ? 410 : 403,
+      conflict: 409,
+      invalid: 400,
+      source_unavailable: 503,
+      mfa_required: 403,
+    }
+    throw new Failure(errors[data.error] ?? 503, data.error)
+  }
+  return data
+}
+
+async function api(req: Request, env: Env) {
+  const url = new URL(req.url)
+  const origin = req.headers.get('origin')
+  ensure(!origin || origin === url.origin, 403, 'forbidden')
+  const body = (max = 180000) => {
+    ensure(req.headers.get('content-type')?.split(';')[0].trim() === 'application/json', 415, 'invalid')
+    return readJSON(req, max)
+  }
+  if (req.method === 'POST' && url.pathname.startsWith('/api/pair/')) {
+    const client = req.headers.get('cf-connecting-ip') ?? 'local'
+    if (url.pathname === '/api/pair/start') {
+      await limit(env.PAIR_REQUESTS, 'start:' + client)
+      await body(1024)
+      const { code, secret, hashes } = await issueChallenge()
+      const data = await rpc(env, 'pair_start', hashes)
+      const { expiresAt } = object(data.result)
+      ensure(typeof expiresAt === 'number', 503, 'service_error')
+      return json({ code, secret, expiresAt })
+    }
+    if (url.pathname === '/api/pair/view') {
+      await limit(env.PAIR_READS, 'view:' + client)
+      const data = await rpc(env, 'pair_view', await forView(await body(1024)))
+      return json(data.result, 200, data.fresh === true)
+    }
+  }
+  const id = await identify(env, req)
+  const call = async (action: string, payload: object = {}) => {
+    const result = await rpc(env, action, payload, id)
+    return json(result.result, 200, result.fresh === true)
+  }
+  switch (req.method + ' ' + url.pathname) {
+    case 'POST /api/pair/claim':
+      await limit(env.PAIR_REQUESTS, 'claim:' + id.actor)
+      return call('pair_claim', await forClaim(await body(1024)))
+    case 'POST /api/pair/revoke': {
+      const { id: display } = await body(1024)
+      ensure(uuid(display))
+      return call('pair_revoke', { id: display })
+    }
+    case 'GET /api/me':
+      return call('me')
+    case 'POST /api/logout':
+      return call('logout')
+    case 'POST /api/register':
+      return call('register', registration(await body(), id.email))
+    case 'POST /api/trial/start':
+      return call('trial')
+    case 'PUT /api/publication':
+      return call('publish', publication(await body(), env.BANK_EMBLEM === 'approved'))
+  }
+  if (url.pathname.startsWith('/api/admin/')) {
+    ensure(id.mfa, 403, 'mfa_required')
+    if (req.method === 'GET' && url.pathname === '/api/admin/companies') return call('list')
+    const match = url.pathname.match(/^\/api\/admin\/companies\/([^/]+)$/)
+    if (req.method === 'PATCH' && match) {
+      let email: string
+      try {
+        email = decodeURIComponent(match[1])
+      } catch {
+        throw new Failure(400, 'invalid')
+      }
+      return call('review', review(await body(), email))
+    }
+  }
+  throw new Failure(404, 'not_found')
+}
+
+export default {
+  async fetch(req: Request, env: Env) {
+    const { pathname } = new URL(req.url)
+    if (!/^\/api(?:\/|$)/.test(pathname)) return env.ASSETS.fetch(req)
+    try {
+      return await api(req, env)
+    } catch (error) {
+      if (error instanceof Failure) return json({ error: error.message }, error.status)
+      return json({ error: 'service_error' }, 503)
+    }
+  },
+  async scheduled(event: ScheduledController, env: Env) {
+    const headers = new Headers({ Accept: 'application/json' })
+    if (env.RATES_TOKEN) headers.set('Authorization', 'Bearer ' + env.RATES_TOKEN)
+    const response = await fetch(endpoint(env.RATES_URL), {
+      headers,
+      redirect: 'error',
+      signal: AbortSignal.timeout(15000),
+    })
+    ensure(response.ok, 503, 'source_unavailable')
+    const data = feed(await readJSON(response, 32000), Date.now())
+    await rpc(env, 'feed', { ...data, slot: Math.floor(event.scheduledTime / 3600000) })
+  },
+} satisfies ExportedHandler<Env>

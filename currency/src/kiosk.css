@@ -1,0 +1,118 @@
+.kiosk {
+  min-height: 100dvh;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: clamp(38px, 8vw, 150px);
+  padding: 40px clamp(24px, 6vw, 110px);
+  background: radial-gradient(ellipse at 80% 0%, #155b4e, transparent 60%), #082f29;
+  color: white;
+}
+.kiosk section {
+  max-width: 32em;
+}
+.kiosk-logo {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  font-size: 24px;
+  font-weight: 680;
+  letter-spacing: -0.04em;
+}
+.kiosk-logo small {
+  font-size: 13px;
+  text-transform: uppercase;
+  font-weight: 450;
+  letter-spacing: 0.1em;
+  color: #cee7df;
+}
+.kiosk h1 {
+  font-size: clamp(34px, 4.5vw, 72px);
+  margin: 1.1em 0 0.4em;
+}
+.kiosk section p {
+  font-size: clamp(17px, 1.6vw, 27px);
+  line-height: 1.65;
+  color: #d0efe5;
+}
+.kiosk-line {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 22px;
+  color: #f0d292;
+  font-size: 16px;
+  text-decoration: none;
+}
+.kiosk-pass {
+  padding: clamp(20px, 3vw, 42px);
+  box-shadow: 0 20px 120px #0317144d;
+  width: min(390px, 100%);
+  flex-shrink: 0;
+  background: white;
+  border-radius: 26px;
+  color: #112c27;
+  display: grid;
+  text-align: center;
+  justify-items: center;
+  gap: 23px;
+}
+.kiosk-pass strong {
+  font-size: clamp(20px, 2vw, 30px);
+  letter-spacing: 0.05em;
+  font-family: ui-monospace, monospace;
+}
+.kiosk-pass small {
+  display: block;
+  color: var(--muted);
+  margin-top: 6px;
+}
+.kiosk-pass form {
+  display: grid;
+  gap: 12px;
+  text-align: left;
+  width: 100%;
+}
+.kiosk-pass label {
+  font-size: 14px;
+}
+.kiosk-pass input {
+  display: block;
+  margin-top: 5px;
+}
+.pair-hint {
+  margin: 12px 0 22px;
+  padding: 15px;
+  border-radius: 13px;
+  background: #f1f7f5;
+  overflow-wrap: anywhere;
+  color: #0c6859;
+  font-weight: 580;
+}
+.pair-code {
+  font-family: ui-monospace, monospace;
+  font-size: 1.15rem;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+}
+.device-line > div,
+.info-card * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 850px) {
+  .kiosk {
+    flex-direction: column;
+    gap: 28px;
+  }
+  .kiosk section {
+    max-width: 390px;
+  }
+  .kiosk h1 {
+    margin-top: 24px;
+  }
+  .kiosk-pass img {
+    width: min(215px, 57vw);
+    height: auto;
+  }
+}

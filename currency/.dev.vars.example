@@ -1,0 +1,7 @@
+# Local Worker configuration. Copy to .dev.vars, never commit that file.
+SUPABASE_URL=
+SUPABASE_ANON_KEY=
+SUPABASE_SERVICE_ROLE_KEY=
+RATES_URL=
+RATES_TOKEN=
+BANK_EMBLEM=disabled
