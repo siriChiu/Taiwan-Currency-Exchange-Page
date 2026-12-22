@@ -8,7 +8,7 @@ import { Board } from './Board'
 import type { Publication, Store, Text } from './types'
 import './kiosk.css'
 type Ticket = { secret: string; code: string; expiresAt: number }
-type View = { status: 'pending' | 'ready' | 'stopped'; pub?: Publication }
+type View = { status: 'pending' | 'ready' | 'stopped'; pub?: Publication; demoEmblem?: string }
 function demoNavigate(to: '/app/devices' | '/pair') {
   const offline = location.protocol === 'file:'
   location.assign((offline ? '#' : '') + to)
@@ -109,7 +109,11 @@ export function Kiosk({ t }: { t: Text }) {
           if (store && demoId && store.devices.some((d) => d.id === demoId))
             setView(
               access(store.plan.end, store.plan.status, store.approved)
-                ? { status: 'ready', pub: store.pub }
+                ? {
+                    status: 'ready',
+                    pub: store.pub,
+                    demoEmblem: store.emblemAllowed ? store.demoEmblem : undefined,
+                  }
                 : { status: 'stopped' },
             )
           else {
@@ -182,7 +186,7 @@ export function Kiosk({ t }: { t: Text }) {
     return (
       <div className="playback" onPointerMove={() => show(true)} onPointerDown={() => show(true)}>
         {view.status === 'ready' && view.pub && now - last < 45000 ? (
-          <Board pub={view.pub} demo={!live} />
+          <Board pub={view.pub} demo={!live} demoEmblem={view.demoEmblem} />
         ) : (
           <div className="stop">{t('暫停報價', 'Rates unavailable', 'レート表示休止中')}</div>
         )}

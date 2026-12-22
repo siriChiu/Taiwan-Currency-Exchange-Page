@@ -4,6 +4,32 @@ import worker, { type Env } from '../worker/index.ts'
 import { feed, publication, registration, review } from '../worker/validation.ts'
 import { demoStore } from '../src/rates.ts'
 
+test('Appearance defaults, custom backgrounds and separately administered emblem access', () => {
+  const s = demoStore()
+  const look = { ...s.pub.look, showTitle: undefined, showTime: undefined, background: undefined }
+  const serialize = (extra: object) =>
+    publication({ pub: { ...s.pub, look: { ...look, ...extra } }, expectedId: 1 }).pub.look
+  assert.equal(serialize({}).showTitle, true)
+  assert.equal(serialize({}).showTime, true)
+  assert.equal(serialize({}).background, 'theme')
+  for (const background of ['theme', 'solid', 'none']) {
+    const patch = { showTime: false, showTitle: false, color: '#Adc09F', background }
+    assert.deepEqual(serialize(patch), { ...serialize({}), ...patch })
+  }
+  for (const invalid of [
+    { color: '#FFF' },
+    { color: 'red' },
+    { background: 'url' },
+    { showTime: 'false' },
+    { showTitle: null },
+  ])
+    assert.throws(() => serialize(invalid))
+  assert.equal(review({ emblemAllowed: true }, s.email).emblemAllowed, true)
+  assert.equal(review({ emblemAllowed: false }, s.email).emblemAllowed, false)
+  assert.throws(() => review({ emblemAllowed: 'false' }, s.email))
+  assert.equal('emblemAllowed' in registration({ ...s, emblemAllowed: true }, s.email), false)
+})
+
 test('Profile and publication are rebuilt without caller permissions, prices or clock', () => {
   const s = demoStore()
   const reg = registration(s, s.email)
@@ -89,7 +115,8 @@ test('Worker checks the bearer, session, origin and MFA before forwarding to RPC
 })
 
 test('Pairing uses separate code and secret hashes, explicit limits and management authorization', async (t) => {
-  const sent: { action: string; payload: Record<string, string>; identity: Record<string, string> }[] = []
+  const sent: { action: string; payload: Record<string, string>; identity: Record<string, string> }[] =
+    []
   const allowed = { limit: async () => ({ success: true }) }
   const env = {
     SUPABASE_URL: 'https://db.test',

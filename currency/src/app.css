@@ -1756,3 +1756,211 @@ body:has(dialog[open]) {
     font-size: 1.19rem;
   }
 }
+/* Merchant display: keep the content edge-to-edge. The whole panel opens settings. */
+.merchant-board {
+  isolation: isolate;
+  position: fixed;
+  overflow: hidden;
+  width: 100%;
+  height: 100dvh;
+}
+.merchant-board .stop {
+  display: grid;
+  justify-items: center;
+  gap: 16px;
+}
+.merchant-board .board-hit {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition: none;
+  touch-action: manipulation;
+}
+.merchant-board .board-hit:active:not(:disabled) {
+  transform: none;
+}
+.merchant-board .board-hit:focus-visible {
+  outline-offset: -5px;
+}
+.board-key,
+.board-expand {
+  position: absolute;
+  bottom: calc(18px + env(safe-area-inset-bottom));
+  border: 1px solid #ffffff26;
+  display: inline-flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: center;
+  background: #0e2825df;
+  color: white;
+  box-shadow: 0 5px 18px #04120f20;
+  border-radius: 999px;
+  height: 48px;
+  padding: 0 19px;
+  font-size: 1rem;
+  font-weight: 600;
+  opacity: 0;
+  transform: translateY(4px);
+  transition:
+    opacity 0.2s ease,
+    transform 0.22s var(--ease);
+}
+.board-key {
+  left: 50%;
+  translate: -50% 0;
+}
+.board-expand {
+  z-index: 2;
+  right: calc(16px + env(safe-area-inset-right));
+  width: 48px;
+  padding: 0;
+  pointer-events: none;
+}
+.board-key.visible,
+.board-expand.visible,
+.board-expand:focus-visible,
+.board-hit:focus-visible .board-key {
+  pointer-events: auto;
+  opacity: 1;
+  transform: none;
+}
+.board-hit:active .board-key {
+  transform: scale(0.96);
+}
+html:has(.playback.no-paper),
+body:has(.playback.no-paper),
+.playback.no-paper {
+  background: transparent;
+}
+.board-action,
+.sync-label {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  min-width: 0;
+}
+.sync-label {
+  font-size: 0.875rem;
+  gap: 4px;
+  font-weight: 525;
+  color: #086d59;
+  white-space: nowrap;
+}
+.sync-label.failed {
+  color: #ac3725;
+}
+.sync-label:empty {
+  display: none;
+}
+.shell-top {
+  min-height: 78px;
+  gap: 8px;
+}
+.shell-top .show-board {
+  min-height: 53px;
+  min-width: 182px;
+  color: white;
+  border-radius: 15px;
+  font-size: 1.13rem;
+  font-weight: 665;
+  gap: 10px;
+  box-shadow: 0 2px 4px #126c5518;
+}
+.bottom-nav {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+@media (max-width: 760px) {
+  .shell-top {
+    min-height: 72px;
+    height: auto;
+    padding: 9px 16px;
+  }
+  .shell-top .show-board {
+    min-width: 148px;
+    min-height: 52px;
+    font-size: 1.1rem;
+    padding: 0 16px;
+  }
+  .board-action {
+    gap: 10px;
+  }
+  .shell-top .lang {
+    min-width: 43px;
+    justify-content: center;
+  }
+  .shell-top .lang > svg:first-child {
+    width: 20px;
+    height: 20px;
+  }
+  .shell-top .demo-pill {
+    font-size: 0.72rem;
+    letter-spacing: 0.04em;
+  }
+  .shell-top .icon-btn {
+    width: 41px;
+  }
+  .bottom-nav button {
+    font-size: 0.95rem;
+    flex-direction: row;
+    gap: 8px;
+    min-height: 48px;
+    font-weight: 560;
+    border-radius: 14px;
+  }
+  .bottom-nav button.current {
+    background: var(--mint);
+  }
+  .bottom-nav {
+    gap: 6px;
+    padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+  }
+  .sync-label {
+    font-size: 0.8rem;
+  }
+  .shell-top .demo-pill {
+    display: none;
+  }
+  .board-key,
+  .board-expand {
+    bottom: calc(5px + env(safe-area-inset-bottom));
+    height: 42px;
+  }
+  .board-expand {
+    width: 42px;
+  }
+  .board-key {
+    padding: 0 15px;
+  }
+
+  .account-link,
+  .device-link {
+    min-height: 56px;
+  }
+}
+@media (max-width: 380px) {
+  .shell-top {
+    padding: 8px 12px;
+  }
+  .shell-top .show-board {
+    min-width: 133px;
+    padding-inline: 12px;
+  }
+  .sync-label svg {
+    display: none;
+  }
+  .shell-top .top-tools .icon-btn {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .board-key,
+  .board-expand {
+    transition: none;
+  }
+}

@@ -11,7 +11,9 @@ import {
   ChevronDown,
   Bell,
   Globe2,
-  ArrowLeft,
+  Settings as Gear,
+  Check,
+  RefreshCw,
   Expand,
   PanelTop,
   ShieldCheck,
@@ -21,7 +23,8 @@ import {
 } from 'lucide-react'
 import './app.css'
 import { demoStore, initialCatalog } from './rates'
-import type { Store, Catalog, Context, Lang, Text, Page, Publication } from './types'
+import type { Store, Catalog, Context, Lang, Text, Page, BoardPatch } from './types'
+import { BoardWrites, nextBoard, type SaveState } from './board-save'
 import { Mark, Dialog, access } from './ui'
 import { Rates } from './RateManager'
 import { Appearance, Board } from './Board'
@@ -49,7 +52,7 @@ const offline = location.protocol === 'file:'
 const pageNow = () =>
   (Object.keys(paths) as Page[]).find(
     (p) => paths[p] === (offline ? location.hash.slice(1) : location.pathname).replace(/\/$/, ''),
-  ) ?? 'rates'
+  ) ?? 'display'
 const prefix = 'cw.dev1.'
 function stored<T>(key: string, defaultValue: T): T {
   try {
@@ -71,6 +74,11 @@ function App() {
     [lang, setLang] = useState<Lang>(() => stored('lang', 'zh'))
   const t: Text = (zh, en, ja) => ({ zh, en, ja })[lang]
   const [store, setStore] = useState<Store>(() => (live ? demoStore() : stored('store', demoStore())))
+  const [sync, setSync] = useState<SaveState>('idle')
+  const boardStore = useRef(store)
+  boardStore.current = store
+  const writer = useRef<BoardWrites | null>(null)
+  const savedAt = useRef(0)
   const [catalog, changeCatalog] = useState<Catalog>(() =>
     live ? initialCatalog : stored('catalog', initialCatalog),
   )
@@ -102,10 +110,11 @@ function App() {
     setError('')
   }, [])
   const load = useCallback(async () => {
+    if (writer.current?.pending) return
     const rev = ++revision.current
     try {
       const s = await api<Store>('/me')
-      if (rev === revision.current) update(s)
+      if (rev === revision.current && !writer.current?.pending) update(s)
     } catch (e) {
       if (rev !== revision.current) return
       const err = e instanceof Error ? e.message : 'error'
@@ -128,7 +137,10 @@ function App() {
     }
     const onStorage = (e: StorageEvent) => {
       if (!live) {
-        if (e.key === prefix + 'store') setStore(stored('store', demoStore()))
+        if (e.key === prefix + 'store') {
+          setStore(stored('store', demoStore()))
+          setSync('idle')
+        }
         if (e.key === prefix + 'catalog') changeCatalog(stored('catalog', initialCatalog))
         if (e.key === prefix + 'signedIn') login(stored('signedIn', false))
       }
@@ -157,6 +169,7 @@ function App() {
     }
     void poll()
     const refresh = () => {
+      if (document.hidden) void writer.current?.flush()
       if (!document.hidden) {
         clock(Date.now())
         if (page === 'display') seen(0)
@@ -173,7 +186,7 @@ function App() {
   }, [page, load])
   const save = (patch: Partial<Store>) => {
     if (live) {
-      if (patch.pub) void publish(patch.pub)
+      if (patch.pub) changeBoard({ look: patch.pub.look, rates: patch.pub.rates })
       return
     }
     const s = { ...stored('store', store), ...patch }
@@ -187,52 +200,110 @@ function App() {
     }
   }
   const fresh = !live || (sourceFresh && now - connected < 45000)
-  const publish = async (pub: Publication) => {
-    if (!access(store.plan.end, store.plan.status, store.approved) || !fresh) {
-      notify(t('請檢查使用權或行情', 'Check access and source', '利用権・データを確認'))
-      return false
-    }
-    if (live) {
-      try {
-        const s = await api<Store>('/publication', 'PUT', { pub, expectedId: store.pub.id })
-        revision.current++
-        update(s)
-        return true
-      } catch {
-        notify(
-          t(
-            '未發布，請刷新核對版本與行情',
-            'Publication failed. Check source and version.',
-            '公開できません。最新情報を確認してください',
-          ),
+  function saved() {
+    savedAt.current = Date.now()
+    setSync('saved')
+  }
+  const changeBoard = useCallback(
+    (patch: BoardPatch) => {
+      const current = boardStore.current
+      if (!access(current.plan.end, current.plan.status, current.approved) || !fresh) {
+        setSync('failed')
+        notify(t('請檢查方案或行情', 'Check plan or feed', '契約とレートを確認してください'))
+        return
+      }
+      const pub = nextBoard(current, patch)
+      if (!pub) {
+        setSync('failed')
+        return
+      }
+      if (!live) {
+        const base = stored('store', current)
+        if (
+          base.pub.id !== current.pub.id ||
+          base.email !== current.email ||
+          base.emblemAllowed !== current.emblemAllowed ||
+          !access(base.plan.end, base.plan.status, base.approved)
+        ) {
+          setStore(base)
+          boardStore.current = base
+          setSync('failed')
+          notify(
+            t(
+              '資料已變更，請再調整一次',
+              'Updated elsewhere. Try again.',
+              '最新の状態で再度お試しください',
+            ),
+          )
+          return
+        }
+        const next = { ...base, pub, history: [base.pub, ...base.history].slice(0, 20) }
+        if (!write('store', next)) {
+          setSync('failed')
+          notify(t('儲存空間不足', 'Storage full', '容量が足りません'))
+          return
+        }
+        boardStore.current = next
+        setStore(next)
+        saved()
+        return
+      }
+      if (!writer.current)
+        writer.current = new BoardWrites(
+          (data, expectedId) => api<Store>('/publication', 'PUT', { pub: data, expectedId }),
+          (result, remaining) => {
+            revision.current++
+            const next = remaining ? { ...result, pub: { ...remaining, id: result.pub.id } } : result
+            boardStore.current = next
+            update(next)
+            if (!remaining) saved()
+          },
+          () => {
+            setSync('failed')
+            ready(false)
+            void load()
+          },
         )
-        await load()
-        return false
+      revision.current++
+      const optimistic = { ...current, pub: { ...pub, id: current.pub.id } }
+      boardStore.current = optimistic
+      setStore(optimistic)
+      setSync('saving')
+      writer.current.offer(pub, current.pub.id)
+    },
+    [fresh, lang, load, update, notify],
+  )
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if (writer.current?.pending) {
+        void writer.current.flush()
+        event.preventDefault()
+        event.returnValue = true
       }
     }
-    const before = stored('store', store)
-    if (before.pub.id !== pub.id - 1) {
-      setStore(before)
-      notify(t('版本不同，請重新整理', 'Version changed', '再読み込みしてください'))
-      return false
+    window.addEventListener('beforeunload', warn)
+    return () => {
+      window.removeEventListener('beforeunload', warn)
+      writer.current?.cancel()
     }
-    const next = { ...before, pub, history: [before.pub, ...before.history].slice(0, 20) }
-    if (!write('store', next)) {
-      notify(t('儲存失敗，請檢查儲存空間', 'Storage error', '保存エラー'))
-      return false
-    }
-    setStore(next)
-    return true
-  }
+  }, [])
+  useEffect(() => {
+    if (page === 'display') void writer.current?.flush()
+  }, [page])
   const reset = () => {
     for (const storage of [sessionStorage, localStorage])
       Object.keys(storage)
         .filter((k) => k.startsWith(prefix) || k.startsWith('cw.setup.v1.demo.'))
         .forEach((k) => storage.removeItem(k))
-    go('rates')
+    go('display')
     location.reload()
   }
   const signOut = async () => {
+    if (writer.current?.pending) {
+      void writer.current.flush()
+      notify(t('正在儲存', 'Saving', '保存中'))
+      return
+    }
     try {
       if (live) await logout()
       else {
@@ -247,7 +318,7 @@ function App() {
       notify(t('無法登出，請再試', 'Sign out failed', 'ログアウトできません'))
     }
   }
-  const ctx: Context = { store, save, catalog, setCatalog, notify, go, t, lang, demo: !live }
+  const ctx: Context = { store, changeBoard, save, catalog, setCatalog, notify, go, t, lang, demo: !live }
   const showAdmin = page === 'admin'
   const auth =
     page === 'login' ||
@@ -278,7 +349,7 @@ function App() {
           write('signedIn', true)
           login(true)
           setError('')
-          if (page === 'login' || page === 'register') go(page === 'register' ? 'setup' : 'rates')
+          if (page === 'login' || page === 'register') go(page === 'register' ? 'setup' : 'display')
           else if (live) void load()
         }}
         onDemoRegister={(company, contact, email) => {
@@ -342,34 +413,40 @@ function App() {
     ['admin', ShieldCheck, t('平台管理', 'Platform admin', '管理者'), ''],
   ] as const
   const nav = (phone = false) =>
-    links.slice(0, phone ? 5 : undefined).map(([key, Icon, title, short], i) => (
-      <div className="nav-wrap" key={key}>
-        {!phone && (i === 0 || i === 3 || i === 6) && (
-          <small>
-            {i === 0
-              ? t('工作區', 'WORKSPACE', 'ワークスペース')
-              : i === 3
-                ? t('帳號', 'ACCOUNT', 'アカウント')
-                : t('平台', 'PLATFORM', 'プラットフォーム')}
-          </small>
-        )}
-        <button
-          className={
-            page === key ||
-            (page === 'pair' && key === 'devices') ||
-            (phone && i === 4 && ['admin', 'setup'].includes(page))
-              ? 'current'
-              : ''
-          }
-          title={title}
-          onClick={() => go(key)}
-        >
-          <Icon size={phone ? 22 : 19} />
-          <span>{phone ? short : title}</span>
-          {!phone && key === 'devices' && <i>{store.devices.length}</i>}
-        </button>
-      </div>
-    ))
+    links
+      .filter((_, i) => (phone ? [0, 1, 4].includes(i) : i !== 6))
+      .map(([key, Icon, title, short], i) => (
+        <div className="nav-wrap" key={key}>
+          {!phone && (i === 0 || i === 3 || i === 6) && (
+            <small>
+              {i === 0
+                ? t('工作區', 'WORKSPACE', 'ワークスペース')
+                : i === 3
+                  ? t('帳號', 'ACCOUNT', 'アカウント')
+                  : t('平台', 'PLATFORM', 'プラットフォーム')}
+            </small>
+          )}
+          <button
+            className={
+              page === key ||
+              (page === 'pair' && key === 'devices') ||
+              (phone &&
+                key === 'settings' &&
+                ['admin', 'setup', 'billing', 'devices', 'pair'].includes(page))
+                ? 'current'
+                : ''
+            }
+            title={title}
+            aria-label={phone ? short : title}
+            aria-current={page === key ? 'page' : undefined}
+            onClick={() => go(key)}
+          >
+            <Icon size={phone ? 22 : 19} />
+            <span>{phone ? short : title}</span>
+            {!phone && key === 'devices' && <i>{store.devices.length}</i>}
+          </button>
+        </div>
+      ))
   const days = Math.max(0, Math.ceil((store.plan.end - now) / 86400000))
   const trial = ['trial', 'scheduled'].includes(store.plan.status)
   const active = days > 0 && store.approved
@@ -395,10 +472,27 @@ function App() {
       </div>
     </>
   )
+  const saveIndicator = (
+    <span className={'sync-label ' + sync} role="status" aria-live="polite">
+      {sync === 'saving' ? (
+        <>
+          <RefreshCw size={16} />
+          {t('儲存中', 'Saving', '保存中')}
+        </>
+      ) : sync === 'failed' ? (
+        t('未儲存', 'Not saved', '未保存')
+      ) : sync === 'saved' && now - savedAt.current < 2500 ? (
+        <>
+          <Check size={17} />
+          {t('已儲存', 'Saved', '保存済み')}
+        </>
+      ) : null}
+    </span>
+  )
   return (
     <div className="shell">
       <aside className="side">
-        <button className="brand" onClick={() => go('rates')}>
+        <button className="brand" onClick={() => go('display')}>
           {brand}
         </button>
         <nav className="side-nav">{nav()}</nav>
@@ -431,18 +525,14 @@ function App() {
         </div>
       </aside>
       <header className="shell-top">
-        <div className="crumb">
-          <span className="muted">{store.company}</span>
-          <ChevronRight size={14} />
-          {links.find((l) => l[0] === (page === 'pair' ? 'devices' : page))?.[2]}
-        </div>
-        <button className="brand phone" onClick={() => go('rates')}>
-          {brand}
-        </button>
         <div className="top-tools">
           {!live && (
-            <button className="demo-pill" onClick={() => go('settings')}>
-              {offline ? t('示範模式', 'Demo', 'デモ') : t('DEV 測試', 'DEV Demo', 'DEV デモ')}
+            <button
+              className="demo-pill"
+              onClick={() => go('settings')}
+              aria-label={t('測試版本', 'Demo version', 'デモ版')}
+            >
+              DEV
             </button>
           )}
           <div className="lang">
@@ -462,28 +552,41 @@ function App() {
           >
             <Bell size={19} />
           </button>
-          <button className="btn desktop" onClick={() => go('display')}>
-            <Monitor size={17} />
-            {t('開啟看板', 'Open board', '看板を開く')}
+        </div>
+        <div className="board-action">
+          {saveIndicator}
+          <button className="btn primary show-board" onClick={() => go('display')}>
+            <Monitor size={22} />
+            {t('顯示看板', 'Show board', '看板を表示')}
           </button>
         </div>
       </header>
       <main className="content" key={page + store.email}>
+        {sync === 'failed' && (
+          <div className="warning" role="alert">
+            {t('未儲存，請重試', 'Not saved. Please retry.', '保存できません。再度お試しください。')}
+            <button
+              className="btn"
+              onClick={() => {
+                setSync('idle')
+                if (live) void load()
+              }}
+            >
+              {t('重新整理', 'Refresh', '再読込')}
+            </button>
+          </div>
+        )}
         {!store.approved && !showAdmin && (
           <div className="warning">
-            {t(
-              '等待平台審核，通過後可試用、付款及發布。',
-              'Approval required before trial and publishing.',
-              '審査の完了をお待ちください。',
-            )}
+            {t('等待審核', 'Pending approval.', '審査の完了をお待ちください。')}
           </div>
         )}
         {page === 'rates' ? (
-          <Rates {...ctx} publish={publish} fresh={fresh} />
+          <Rates {...ctx} fresh={fresh} />
         ) : page === 'appearance' ? (
-          <Appearance {...ctx} publishLook={publish} />
+          <Appearance {...ctx} />
         ) : page === 'setup' ? (
-          <Setup {...ctx} publish={publish} />
+          <Setup {...ctx} />
         ) : page === 'billing' ? (
           <Billing
             {...ctx}
@@ -529,53 +632,69 @@ function Playback({ c, available }: { c: Context; available: boolean }) {
   const show = useCallback(() => {
     set(true)
     clearTimeout(timer.current)
-    timer.current = window.setTimeout(() => set(false), 3200)
+    timer.current = window.setTimeout(() => set(false), 2800)
   }, [])
+  const settings = useCallback(() => {
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {})
+    c.go('rates')
+  }, [c.go])
   useEffect(() => {
     show()
     const key = (e: KeyboardEvent) => {
-      show()
-      if (e.key === 'Escape') c.go('rates')
+      if (e.key === 'Escape') settings()
+      else if (e.key === 'Tab') show()
+      else if ((e.key === 'Enter' || e.key === ' ') && e.target === document.body) {
+        e.preventDefault()
+        settings()
+      }
     }
     window.addEventListener('keydown', key)
     return () => {
       clearTimeout(timer.current)
       window.removeEventListener('keydown', key)
     }
-  }, [show, c.go])
+  }, [show, settings])
+  const transparent = available && c.store.pub.look.background === 'none'
+  const label = c.t('設定', 'Settings', '設定')
   return (
-    <div className="playback" onPointerMove={show} onPointerDown={show}>
+    <main
+      className={'playback merchant-board' + (transparent ? ' no-paper' : '')}
+      onPointerMove={(e) => {
+        if (e.pointerType === 'mouse') show()
+      }}
+    >
       {available ? (
-        <Board pub={c.store.pub} demo={c.demo} />
+        <Board
+          pub={c.store.pub}
+          demo={c.demo}
+          demoEmblem={c.store.emblemAllowed ? c.store.demoEmblem : undefined}
+        />
       ) : (
-        <div className="stop">{c.t('暫停報價', 'Rates unavailable', 'レート表示休止中')}</div>
+        <div className="stop">
+          <Monitor size={40} />
+          <h2>{c.t('暫停報價', 'Rates unavailable', 'レート表示休止中')}</h2>
+        </div>
       )}
-      <div className={'play-controls' + (visible ? ' visible' : '')}>
+      <button className="board-hit" aria-label={label} onClick={settings}>
+        <span className={'board-key ' + (visible || !available ? 'visible' : '')}>
+          <Gear size={19} />
+          {label}
+        </span>
+      </button>
+      {document.fullscreenEnabled && (
         <button
-          className="icon-btn"
-          aria-label="Exit"
+          className={'board-expand ' + (visible ? 'visible' : '')}
+          aria-label={c.t('全螢幕', 'Fullscreen', '全画面')}
           onClick={() => {
-            if (document.fullscreenElement) document.exitFullscreen()
-            c.go('rates')
+            if (document.fullscreenElement) void document.exitFullscreen().catch(() => {})
+            else void document.documentElement.requestFullscreen().catch(() => {})
+            show()
           }}
         >
-          <ArrowLeft size={18} />
+          <Expand size={20} />
         </button>
-        {document.fullscreenEnabled && (
-          <button
-            className="icon-btn"
-            aria-label="Fullscreen"
-            onClick={() =>
-              document.fullscreenElement
-                ? document.exitFullscreen()
-                : document.documentElement.requestFullscreen()
-            }
-          >
-            <Expand size={18} />
-          </button>
-        )}
-      </div>
-    </div>
+      )}
+    </main>
   )
 }
 const screenPage = (offline ? location.hash.slice(1) : location.pathname).replace(/\/$/, '') === '/screen'

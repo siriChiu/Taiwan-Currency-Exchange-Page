@@ -1,6 +1,6 @@
 // From the project root, run node tests/board-browser.mjs with Playwright Chromium installed.
 import { createServer } from 'vite'
-import { chromium } from '@playwright/test'
+import { chromium, expect } from '@playwright/test'
 import assert from 'node:assert/strict'
 const entry = `
 import React from 'react'
@@ -16,7 +16,14 @@ window.show=(theme,lang,n,w,h)=>{
   const next={...pub,rates,look:{...pub.look,theme,lang,size:1.2}}
   flushSync(()=>root.render(React.createElement('div',{style:{width:w,height:h}},React.createElement(Board,{pub:next}))))
 }
-window.merchant=()=>flushSync(()=>root.render(React.createElement(Appearance,{store,t:zh=>zh,demo:true,notify:()=>{},save:value=>window.result=value})))
+function Controls({allowed}){
+  const [look,setLook]=React.useState(pub.look)
+  const changeBoard=patch=>setLook(prev=>({...prev,...patch.look}))
+  window.result=look
+  return React.createElement(Appearance,{store:{...store,emblemAllowed:allowed,pub:{...pub,look}},
+    t:zh=>zh,demo:true,notify:()=>{},changeBoard})
+}
+window.merchant=(allowed=false)=>flushSync(()=>root.render(React.createElement(Controls,{allowed})))
 `
 const server = await createServer({
   configFile: false,
@@ -51,7 +58,8 @@ try {
   })
   try {
     const page = await browser.newPage()
-    page.on('pageerror', console.error)
+    const pageErrors = []
+    page.on('pageerror', (error) => pageErrors.push(error.message))
     await page.goto(server.resolvedUrls.local[0] + 'qa')
     await page.waitForFunction(() => typeof window.show === 'function', undefined, { timeout: 12000 })
     const issues = []
@@ -104,9 +112,35 @@ try {
     await page.evaluate(() => window.merchant())
     await page.getByText('日本語', { exact: true }).click()
     await page.getByText('大字方格', { exact: true }).click()
-    await page.getByText('套用至看板', { exact: true }).click()
-    assert.equal(await page.evaluate(() => window.result.pub.look.lang), 'ja')
-    assert.equal(await page.evaluate(() => window.result.pub.look.theme), 'grid')
+    assert.equal(await page.evaluate(() => window.result.lang), 'ja')
+    assert.equal(await page.evaluate(() => window.result.theme), 'grid')
+    const board = page.locator('.cw-board')
+    await expect(board.locator('.cw-mast time')).toHaveText(/^\d\d:\d\d$/)
+    await expect(board.locator('.cw-heading, .cw-credit')).toHaveCount(0)
+    await expect(board).not.toContainText('TWD')
+    await expect(page.locator('.cw-a-actions, .cw-bank-choice')).toHaveCount(0)
+    await page.getByLabel('店名或自訂標題').fill('華光銀樓')
+    await expect(board.locator('.cw-mast b')).toHaveText('華光銀樓')
+    await page.getByLabel('顯示標題').uncheck()
+    await page.getByLabel('更新時間').uncheck()
+    await expect(board.locator('.cw-mast')).toHaveCount(0)
+    await page.getByRole('button', { name: '純色' }).click()
+    await page.getByLabel('自訂顏色').fill('#ffffff')
+    await expect(board.locator('.cw-print')).toHaveCSS('background-color', 'rgb(255, 255, 255)')
+    await expect(board.locator('strong').first()).toHaveCSS('color', 'rgb(0, 0, 0)')
+    await page.getByRole('button', { name: '#11284A' }).click()
+    await expect(board.locator('strong').first()).toHaveCSS('color', 'rgb(255, 255, 255)')
+    await page.getByRole('button', { name: '透明' }).click()
+    await expect(board.locator('.cw-print')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    await expect(board.locator('.cw-box').first()).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    await page.getByRole('button', { name: '珠寶雙欄' }).click()
+    await expect(board.locator('.cw-engrave')).toHaveCount(0)
+    await page.getByRole('button', { name: '原版' }).click()
+    await expect(board.locator('.cw-engrave')).toHaveCount(1)
+    await page.evaluate(() => window.merchant(true))
+    await expect(page.locator('.cw-bank-choice input')).toBeDisabled()
+    await expect(board.locator('.cw-bank-symbol')).toHaveCount(0)
+    assert.deepEqual(pageErrors, [])
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360)
     assert.deepEqual(issues, [])
   } finally {

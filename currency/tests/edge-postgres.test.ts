@@ -8,8 +8,22 @@ test(
     const { PGlite } = await import(process.env.CW_PGLITE!)
     const pg = new PGlite()
     const id = (n: number) => '40000000-0000-4000-8000-00000000000' + n
-    const user = { actor: id(1), sid: id(2), device: id(3), mode: 'manage', email: 'u@x.test', mfa: false }
-    const admin = { actor: id(4), sid: id(5), device: id(6), mode: 'manage', email: 'a@x.test', mfa: true }
+    const user = {
+      actor: id(1),
+      sid: id(2),
+      device: id(3),
+      mode: 'manage',
+      email: 'u@x.test',
+      mfa: false,
+    }
+    const admin = {
+      actor: id(4),
+      sid: id(5),
+      device: id(6),
+      mode: 'manage',
+      email: 'a@x.test',
+      mfa: true,
+    }
     const extra = { ...user, sid: id(7), device: id(8) }
     try {
       await pg.exec(`create role anon; create role authenticated; create role service_role;
@@ -18,6 +32,21 @@ test(
  insert into auth.users values('${user.actor}','${user.email}',now()),('${admin.actor}','${admin.email}',now());
  insert into auth.sessions values ('${user.sid}','${user.actor}'),('${admin.sid}','${admin.actor}'),('${extra.sid}','${user.actor}');`)
       await pg.exec(fs.readFileSync('supabase/migrations/202612220001_currency.sql', 'utf8'))
+      // An installation from before company grants could have a valid opt-in
+      // in both its live board and its history. Neither should survive the upgrade.
+      await pg.exec(`insert into auth.users values ('${id(9)}','old@x.test',now());
+        insert into cw.companies(uid,email,company,contact,pub,history)
+        values ('${id(9)}','old@x.test','old','old',
+          '{"id":4,"look":{"bankEmblem":true,"dark":true}}',
+          '[{"id":3,"look":{"bankEmblem":true}},{"id":2,"look":{}}]');`)
+      await pg.exec(fs.readFileSync('supabase/migrations/202612220002_emblem.sql', 'utf8'))
+      const previous = (await pg.query('select * from cw.companies')).rows[0]
+      assert.equal(previous.emblem_allowed, false)
+      assert.equal(previous.pub.id, 5)
+      assert.deepEqual(previous.pub.look, { bankEmblem: false, dark: true })
+      assert.equal(previous.history[0].look.bankEmblem, false)
+      assert.equal(previous.history[1].id, 2)
+      await pg.exec(`delete from auth.users where id='${id(9)}'`)
       await pg.exec('set role authenticated')
       await assert.rejects(pg.query("select public.cw_dispatch('me','{}','{}')"), /permission denied/)
       await pg.exec('reset role; set role service_role')
@@ -67,8 +96,12 @@ test(
       assert.equal(me.result.pub.id, 2)
       assert.equal(me.result.pub.rates[0].base, '32.00')
       assert.equal(
-        (await call('publish', { expectedId: 2, pub: { rates: [{ ...pub.rates[0], deduction: '33' }] } }))
-          .error,
+        (
+          await call('publish', {
+            expectedId: 2,
+            pub: { rates: [{ ...pub.rates[0], deduction: '33' }] },
+          })
+        ).error,
         'invalid',
       )
       const published = await call('publish', { expectedId: 2, pub })
@@ -100,6 +133,33 @@ test(
       assert.equal(ready.pub.rates[0].base, '30.80')
       assert.equal(ready.pub.rates[0].deduction, '0')
       assert.equal(JSON.stringify(ready).includes('32.00'), false)
+      const opted = { ...pub, look: { bankEmblem: true, showTime: false } }
+      const withAsset = { ...user, platformEmblem: true }
+      const grant = async (emblemAllowed: boolean) =>
+        (await call('review', { email: user.email, emblemAllowed }, admin)).result
+      const send = (expectedId: number, identity: object = withAsset) =>
+        call('publish', { expectedId, pub: opted, emblemAllowed: true }, identity)
+      const screen = async () =>
+        (await call('pair_view', { secretHash: challenge.secretHash }, { platformEmblem: true })).result
+      assert.equal(me.result.emblemAllowed, false)
+      assert.equal((await send(3)).error, 'emblem_disabled')
+      assert.equal((await grant(true)).emblemAllowed, true)
+      assert.equal((await send(3, user)).error, 'emblem_disabled')
+      assert.equal((await send(3)).result.pub.look.bankEmblem, true)
+      assert.equal((await screen()).pub.look.bankEmblem, true)
+      assert.equal((await screen()).pub.look.showTime, false)
+      assert.equal((await view(challenge)).result.pub.look.bankEmblem, false)
+      assert.equal((await call('me')).result.pub.look.bankEmblem, false)
+      assert.equal((await send(4)).result.history[0].look.bankEmblem, true)
+      assert.equal((await grant(false)).emblemAllowed, false)
+      assert.equal((await screen()).pub.look.bankEmblem, false)
+      assert.equal((await send(6)).error, 'emblem_disabled')
+      await grant(true)
+      const restored = (await call('me', {}, withAsset)).result
+      assert.equal(restored.pub.look.bankEmblem, false)
+      assert.equal(restored.pub.id, 6)
+      assert.ok(restored.history.every((p: typeof opted) => p.look.bankEmblem === false))
+      assert.equal((await send(5)).error, 'conflict')
       const devices = (await call('me', {}, { ...user, mode: 'display' })).result.devices
       assert.equal(devices.find((d: { id: string }) => d.id === user.device).type, 'manage')
       assert.equal(devices.find((d: { id: string }) => d.id === ready.deviceId).type, 'display')

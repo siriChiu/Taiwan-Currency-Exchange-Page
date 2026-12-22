@@ -61,7 +61,9 @@ function endpoint(url: string | undefined) {
 function claims(token: string) {
   try {
     const raw = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
-    return object(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(raw), (c) => c.charCodeAt(0)))))
+    return object(
+      JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(raw), (c) => c.charCodeAt(0)))),
+    )
   } catch {
     throw new Failure(401, 'unauthorized')
   }
@@ -89,7 +91,14 @@ async function identify(env: Env, req: Request) {
     'unauthorized',
   )
   ensure(typeof user.email === 'string' && user.email_confirmed_at, 403, 'unverified')
-  return { email: user.email, actor: user.id, device, sid: session_id, mfa: aal === 'aal2', mode: 'manage' }
+  return {
+    email: user.email,
+    actor: user.id,
+    device,
+    sid: session_id,
+    mfa: aal === 'aal2',
+    mode: 'manage',
+  }
 }
 
 async function rpc(env: Env, action: string, input: object, identity?: object) {
@@ -100,7 +109,11 @@ async function rpc(env: Env, action: string, input: object, identity?: object) {
   const result = await fetch(endpoint(env.SUPABASE_URL).origin + '/rest/v1/rpc/cw_dispatch', {
     method: 'POST',
     headers,
-    body: JSON.stringify({ action, payload: input, identity: identity ?? {} }),
+    body: JSON.stringify({
+      action,
+      payload: input,
+      identity: { ...identity, ...(env.BANK_EMBLEM === 'approved' ? { platformEmblem: true } : {}) },
+    }),
     redirect: 'error',
     signal: AbortSignal.timeout(12000),
   })
@@ -112,6 +125,7 @@ async function rpc(env: Env, action: string, input: object, identity?: object) {
       not_registered: 404,
       device_limit: 409,
       forbidden: 403,
+      emblem_disabled: 403,
       not_approved: 403,
       expired: action.startsWith('pair_') ? 410 : 403,
       conflict: 409,

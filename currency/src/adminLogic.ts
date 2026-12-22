@@ -1,4 +1,20 @@
-import type { Catalog, Coupon, Cycle } from './types'
+import type { Catalog, Coupon, Cycle, Publication, Store } from './types'
+
+export function emblemPatch(store: Store, allowed: boolean): Partial<Store> {
+  if (allowed) return { emblemAllowed: true }
+  if (
+    !store.emblemAllowed &&
+    !store.pub.look.bankEmblem &&
+    !store.history.some((p) => p.look.bankEmblem)
+  )
+    return { emblemAllowed: false }
+  const clear = (p: Publication) => ({ ...p, look: { ...p.look, bankEmblem: false } })
+  return {
+    emblemAllowed: false,
+    pub: { ...clear(store.pub), at: Date.now(), id: store.pub.id + 1 },
+    history: store.history.map(clear),
+  }
+}
 
 export const cycles: Cycle[] = ['M1', 'M3', 'Y1']
 export const labels: Record<Cycle, string> = { M1: '月繳', M3: '季繳', Y1: '年繳' }
@@ -39,7 +55,10 @@ export function analyze(
     seen.add(p.id)
     const date = isoDay(p.at)
     return (
-      date >= start && date <= end && (cycle === 'all' || cycle === p.cycle) && (!code || code === p.coupon)
+      date >= start &&
+      date <= end &&
+      (cycle === 'all' || cycle === p.cycle) &&
+      (!code || code === p.coupon)
     )
   })
   const count = Math.max(1, Math.round((Date.parse(end) - Date.parse(start)) / day) + 1)

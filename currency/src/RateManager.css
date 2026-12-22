@@ -1,0 +1,171 @@
+.rm {
+  max-width: 1050px;
+  margin-inline: auto;
+  container: manager / inline-size;
+  --touch: 50px;
+}
+.rm-head {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  gap: 6px 12px;
+  margin-bottom: 20px;
+  align-items: center;
+}
+.rm-head p, .rm-foot {
+  color: #566863;
+  font-size: .95rem;
+}
+.rm-actions, .rm-summary, .rm-foot {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+.rm-actions {grid-row: 1/3;grid-column: 2}
+.rm .btn, .rm .field, .rm .icon-btn, .rm .segmented button, .rm .text-action {min-height:46px}
+.rm .btn, .rm .text-action {font-size: 1rem}
+.rm .icon-btn {width:44px}
+.rm-row {
+  display:grid;
+  grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,1.15fr) clamp(242px,29cqi,300px);
+  align-items:center;
+  gap: 12px;
+  padding: 10px clamp(14px,3cqi,32px);
+  min-height: 84px;
+  font-size:1.12rem;
+}
+.rm-row + .rm-row {border-top:1px solid var(--line)}
+.rm-legend {
+  min-height:48px;
+  color: #536560;
+  font-size:.93rem;
+  font-weight:560;
+  background:#f9fbfa;
+  border-radius:inherit;
+  border-bottom-left-radius:0;
+  border-bottom-right-radius:0;
+}
+.rm-name {
+  display:flex;
+  align-items:center;
+  gap:13px;
+  text-align:left;
+  min-height:56px;
+  line-height:1.3;
+  border-radius: 10px;
+}
+.rm-name svg {color:#86948f}
+.rm-name b {font-size:1.23rem}
+.rm-name small {display:block;margin-top:3px;color:#596965;font-size:.92rem;overflow-wrap:anywhere}
+.rm-bank,.rm-rule {text-align:center;overflow-wrap:anywhere;color:#546560}
+button.rm-rule {min-height:48px;border-radius:10px;font-size:1rem}
+.rm-shop {text-align:center}
+div.rm-shop {
+  display:grid;
+  grid-template-columns:var(--touch) minmax(0,1fr) var(--touch);
+  align-items:center;
+  gap:3px;
+}
+.rm-tick {
+  width:var(--touch);
+  height:var(--touch);
+  background:var(--mint);
+  color:#046b59;
+  display:grid;
+  place-items:center;
+  border-radius:15px;
+}
+.rm-tick svg {stroke-width:2.4}
+.rm button.rm-tick:active:not(:disabled) {transform:scale(.91);background:#b9e8da}
+.rm-price {
+  letter-spacing:-.03em;
+  color:var(--accent);
+  min-height:var(--touch);
+  font-weight:690;
+  font-size:clamp(1.7rem,3.2cqi,2rem);
+  line-height:1.05;
+  border-radius:10px;
+  white-space:nowrap;
+}
+.rm-price span {display:block;animation:rm-price-in .19s var(--ease)}
+@keyframes rm-price-in {
+  from {color:#003b32;transform:scale(1.045)}
+}
+.rm-status {
+  grid-column:1/-1;
+  display:flex;
+  gap:8px;
+  align-items:center;
+  justify-content:center;
+  color:#805125;
+  background:#fff5e6;
+  border-radius:12px;
+  min-height:var(--touch);
+}
+.rm-foot button.text-action {display:none}
+.rm-foot {justify-content:space-between;margin-top:10px;font-size:.9rem}
+.rm-options button {
+  display:flex;
+  width:100%;
+  align-items:center;
+  gap:15px;
+  text-align:left;
+  min-height:62px;
+  font-size:1.08rem;
+  border-top:1px solid var(--line);
+}
+.rm-options svg:first-child {color:var(--accent)}
+.rm-options svg:last-child {margin-left:auto;width:18px;color:var(--muted)}
+.rm-summary {justify-content:center;color:#52605d;flex-wrap:wrap}
+.rm-summary b {font-size:1.15rem;color:var(--text)}
+.rm .price-tune {grid-template-columns:var(--touch) minmax(0,1fr) var(--touch)}
+.rm .price-tune .rm-tick {background:white}
+.rm .dialog input[aria-invalid=true] {color:#b93835}
+.rm .dialog #rm-cut {width:49%;text-align:right;font-size:1.12rem}
+.rm .dialog #rm-precision {min-width:80px}
+.rm .dialog .exchange-field {margin:0}
+.rm .dialog .fx-select {min-height:44px}
+.rm .dialog .currency-list .flex {gap:6px}
+.rm .dialog .currency-list input {width:22px;height:22px;flex-shrink:0}
+.rm .dialog .currency-list label {font-size:1rem}
+.rm .dialog .log small {display:block;font-size:.87rem;line-height:1.65;color:var(--muted)}
+.rm .log .accent {flex-shrink:0}
+.rm-edit-tools {display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+@media (hover:hover) {
+  .rm-tick:enabled:hover {background:#c9eee3}
+  .rm-price:hover,.rm-name:hover,button.rm-rule:hover,.rm-options button:enabled:hover {background:#f2f8f6}
+}
+@container manager (max-width:760px) {
+  .rm-head p {grid-column:1/-1}
+  .rm-actions {grid-row:1}
+  .rm-rule {display:none}
+  .rm-row {grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) clamp(212px,36cqi,250px)}
+}
+@container manager (max-width:555px) {
+  .rm-bank, .rm-actions .rm-calc-link, .rm-actions button:last-child span {display:none}
+  .rm-head {gap:8px;margin-bottom:14px}
+  .rm-head h1 {font-size:1.5rem}
+  .rm-actions {gap:7px}
+  .rm-actions .btn {padding:0 11px;gap:5px;font-size:.94rem}
+  .rm-row {grid-template-columns:minmax(0,1fr) clamp(177px,58cqi,240px);gap:7px;padding:9px 12px;min-height:78px;--touch:46px}
+  .rm-legend {min-height:43px;font-size:.875rem}
+  .rm-name {gap:9px}
+  .rm-name b {font-size:1.08rem}
+  .rm-name small {font-size:.84rem}
+  .rm-name svg {display:none}
+  .rm-price {font-size:clamp(1.35rem,6.6cqi,1.7rem)}
+  .rm-tick {border-radius:13px}
+  .rm-foot button.text-action {display:flex;flex-shrink:0}
+  .rm-foot {margin-top:3px;font-size:.82rem}
+}
+@container manager (max-width:345px) {
+  .rm-row {--touch:44px;gap:5px;padding-inline:8px}
+  .rm-name .currency-flag {width:28px!important;height:28px!important}
+  .rm-name {gap:6px}
+  .rm-head p {font-size:.875rem}
+  .rm-head h1 {font-size:1.32rem}
+  .rm-actions .btn {padding-inline:9px}
+  .rm-foot {flex-wrap:wrap;gap:0}
+}
+@media (prefers-reduced-motion:reduce) {
+  .rm-price span {animation:none}
+}

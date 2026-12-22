@@ -99,6 +99,8 @@ export function demoStore(now = Date.now()): Store {
     contact: '林小姐',
     email: 'demo@example.com',
     approved: true,
+    emblemAllowed: false,
+    demoEmblem: '',
     limit: 5,
     devices: [
       { name: '管理瀏覽器', type: 'manage', id: 'here', last: now },

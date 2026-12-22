@@ -4,7 +4,7 @@
 
 ## 環境準備
 
-1. 建立獨立的 Supabase 測試專案，啟用 Email 登入、信箱確認及管理員 TOTP。用專案 SQL Editor 一次執行 `supabase/migrations/202612220001_currency.sql`。只對 Data API 暴露預設的 public schema，不要新增 cw。所有業務表均啟用 RLS，未授予瀏覽器角色讀寫權。僅 service_role 可執行指定的 RPC。
+1. 建立獨立的 Supabase 測試專案，啟用 Email 登入、信箱確認及管理員 TOTP。在 SQL Editor 依序各執行一次 `supabase/migrations/202612220001_currency.sql` 及 `supabase/migrations/202612220002_emblem.sql`。已套用第一份的測試環境只需執行第二份。先升級資料庫，再更新 Worker 與前端。只對 Data API 暴露預設的 public schema，不要新增 cw。所有業務表均啟用 RLS，未授予瀏覽器角色讀寫權。僅 service_role 可執行指定的 RPC。
 2. 為審核人員另建已驗證、未登記商家的 Supabase Auth 帳號。從 Auth 主控台複製 UUID，在受控 SQL 工作階段執行下列操作，將示例識別字換成該帳號 UUID。管理頁需要這份名單和 MFA 的 aal2。移除權限時刪除對應的名單列。
 3. 設定商家網址及允許的登入回跳網址。本機以 Wrangler 預設的 http://localhost:8787 測試，預計正式網域為 https://currency.corewise.me 。本專案未修改 DNS。
 4. 將前端變數填入本機、未納入版本控制的 `.env.local`，後端變數填入 `.dev.vars`。正式環境使用 Workers Secrets 管理私密金鑰。建置結果會含所有 VITE_ 變數，僅能放可公開資料。切換環境需重新建置。
@@ -64,11 +64,20 @@ Worker 於每個 UTC 整點發起一次 HTTPS GET，不跟隨轉址。供應端�
 | PUT /api/publication | pub、expectedId。忽略用戶端的基準、時間與新版本編號 | Store |
 | POST /api/logout | 在 Auth 登出前釋放當前租約 | ok |
 | GET /api/admin/companies | 限獨立管理帳號及 MFA | Store[]，隱去行情與歷史 |
-| PATCH /api/admin/companies/:email | 以 URL 編碼信箱指定公司，更新 approved 或 limit | Store |
+| PATCH /api/admin/companies/:email | 以 URL 編碼信箱指定公司，可分別更新 approved、limit、emblemAllowed | Store |
 
 商家行鎖保障試用不重複、名額分配及版本檢查。預設上限五台，可調 1 至 100 台。每個管理工作階段綁定一個裝置 UUID，45 秒未更新會釋放名額。相同瀏覽器多個分頁共享一個名額。播放端另以持久綁定計數，離線時仍保有位置以便重開機恢復。至少保留一席管理用，五席最多可綁四台播放端。若需下調至小於或等於已綁播放台數，請先解除部分綁定。其餘名額保留最近連線的管理工作階段。
 
 新批次在商家下一次讀取時帶入現行規則並提升版號。手動發布會從同一批基準重算並驗證正值，儲存最近 20 次手動發布前的內容。收到 409 conflict 須重新載入版本並核對差價。看板實際同步延遲取決於輪詢及網路。此版未接入 Durable Objects 或每台設備顯示回報。
+
+## 看板外觀與行徽
+
+發布時可使用 `look.showTitle` 與 `look.showTime` 隱藏店名或更新時間，兩者預設均為 true。`look.background` 支援 theme（預設）、solid 和 none。選填的 `look.color` 須為六位十六進位色碼，例如 `#165A45`。
+
+1. 公司層級的 `emblemAllowed` 預設為 false。管理員在「商家管理」的裝置上限旁勾選「允許使用臺灣銀行行徽」。沒有圖檔的環境仍可先設定。註冊與商家發布無法自行開放。
+2. 平台確認使用授權後再將正方形 PNG 放在 `public/bank-emblem.png`，設定 `VITE_BANK_EMBLEM=approved`、`BANK_EMBLEM=approved` 並重建。行徽為公開靜態資源，授權控制其在看板中的顯示。載入失敗時不顯示行徽。dev 管理員上傳的測試圖檔僅存於本機，不會進入連線版。
+3. 公司與平台皆開放，商家才可勾選 `look.bankEmblem` 發布。Worker 驗證平台設定，資料庫以商家行鎖檢查兩項權限，未授權回應 403 emblem_disabled。商家與配對螢幕回應均套用兩項權限，播放端不會取得管理權限欄位。
+4. 升級會移除原有行徽選取狀態，保留其他看板及帳號設定。撤銷公司行徽授權會一併清除當前及歷史版本選取狀態，提升版本號使尚未送出的舊編輯失效。螢幕在下次同步後移除行徽。重新開放時，商家須再次勾選。僅停用平台開關會暫時隱藏行徽，保留公司的授權和選擇。
 
 ## 跨裝置播放
 
@@ -104,5 +113,4 @@ PGlite 使用單一資料庫連線，並未模擬多連線鎖競爭。正式開�
 
 - 商家註冊與找回密碼採一次性 Email 驗證碼。Supabase Auth 的 Confirm signup 和 Magic Link 信件模板需含 `{{ .Token }}`。管理員須先在受控環境完成 TOTP 註冊並加入平台名單。此版沒有管理員自助註冊。
 - 連線版顧客電視固定使用 `/screen`，專用瀏覽器不得預留管理員或商家工作階段。`/display` 供已登入商家自行預覽，保留管理權限。直接輸入帳密認領螢幕時以記憶體內短暫工作階段登入，成功取得獨立播放資格後登出。請關閉電視瀏覽器的密碼儲存。
-- 行徽開關預設停用。確認使用範圍後，將核准的正方形 PNG 放在 `public/bank-emblem.png`，設 `VITE_BANK_EMBLEM=approved`、`BANK_EMBLEM=approved` 並重建。畫面上仍需商家勾選，圖檔失敗只留來源文字。此為整個部署共用的開關，如需逐公司核准應再加伺服器端授權欄位。
 - `public/_headers` 預設僅允許同源和 Supabase 預設網域連線。若使用自訂 Auth 網域應同步調整 connect-src。示範檔不可當作正式 Worker 前端。

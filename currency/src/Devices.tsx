@@ -1,13 +1,12 @@
 import { useState } from 'react'
 import {
-  Monitor,
+  MonitorSmartphone,
   Laptop,
   Tv,
   Plus,
-  ArrowUpRight,
+  WalletCards,
   RefreshCcw,
   X,
-  Maximize,
   ChevronRight,
   LogOut,
   ShieldCheck,
@@ -218,13 +217,6 @@ export function Devices(c: Context & { pairing: boolean; refresh: () => Promise<
                 : t('開啟配對頁面', 'Open pairing', '接続ページを開く')}
             </button>
           </section>
-          <section className="panel info-card">
-            <h2>{t('管理端預覽', 'Merchant preview', '管理プレビュー')}</h2>
-            <button className="btn full" onClick={() => go('display')}>
-              <Maximize size={17} />
-              {t('開啟已發布看板', 'View published board', '公開中の看板')}
-            </button>
-          </section>
         </div>
       </div>
       {action && (
@@ -359,16 +351,22 @@ export function Settings({ c, signOut, reset }: { c: Context; signOut: () => voi
               </p>
             </div>
           </div>
+          <button className="device-link" onClick={() => go('devices')}>
+            <MonitorSmartphone size={18} />
+            <span>{t('裝置管理', 'Devices', '端末管理')}</span>
+            <ChevronRight size={16} />
+          </button>
+          <button className="device-link" onClick={() => go('billing')}>
+            <WalletCards size={18} />
+            <span>{t('訂閱與付款', 'Subscription', '契約と支払い')}</span>
+            <ChevronRight size={16} />
+          </button>
           <button className="device-link" onClick={() => go('setup')}>
             <WandSparkles size={18} />
             <span>{t('初始設定精靈', 'Setup guide', '初期設定')}</span>
             <ChevronRight size={16} />
           </button>
-          <button className="device-link" onClick={() => go('display')}>
-            <Monitor size={18} />
-            <span>{t('開啟已發布看板', 'View published rates', '公開中の看板')}</span>
-            <ArrowUpRight size={16} />
-          </button>
+
           <button className="device-link" onClick={() => go('admin')}>
             <ShieldCheck size={18} />
             <span>{t('平台管理員登入', 'Admin sign in', '管理者ログイン')}</span>
@@ -384,7 +382,7 @@ export function Settings({ c, signOut, reset }: { c: Context; signOut: () => voi
           <p className="muted">
             {c.demo
               ? t(
-                  '這是互動開發版。示範行情與帳務資料只存在此瀏覽器，請勿作為實際交易依據。',
+                  '測試資料僅存此瀏覽器，請勿用於交易。',
                   'Offline sandbox. Sample data is saved in this browser only.',
                   'サンプルデータはこのブラウザ内に保存されます。',
                 )

@@ -134,7 +134,10 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
           warn(t('請先填寫 Email。', 'Enter your email first.', 'メールアドレスを入力してください。'))
           return
         }
-        const { error } = await auth.signInWithOtp({ email: addr, options: { shouldCreateUser: signup } })
+        const { error } = await auth.signInWithOtp({
+          email: addr,
+          options: { shouldCreateUser: signup },
+        })
         if (error) throw error
         mail(addr)
         code('')
@@ -369,7 +372,12 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
               )}
             </button>
             {login && live && !admin && (
-              <button type="button" className="btn ghost" disabled={busy} onClick={(e) => handle(e, true)}>
+              <button
+                type="button"
+                className="btn ghost"
+                disabled={busy}
+                onClick={(e) => handle(e, true)}
+              >
                 {t('忘記密碼？', 'Reset password', 'パスワードを忘れた場合')}
               </button>
             )}
@@ -391,7 +399,11 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
           </form>
         )}
         {!admin && (step === 'email' || login) && (
-          <button className="btn ghost" disabled={busy} onClick={() => go(register ? 'login' : 'register')}>
+          <button
+            className="btn ghost"
+            disabled={busy}
+            onClick={() => go(register ? 'login' : 'register')}
+          >
             {signup
               ? t('已有帳號？登入', 'Sign in instead', 'ログインはこちら')
               : t('註冊新商家', 'Register your company', '店舗を登録')}
@@ -418,6 +430,7 @@ export function LiveAdmin({ t, go }: AdminProps) {
   const [selected, pick] = useState<Store | null>(null)
   const [limit, setLimit] = useState(1)
   const [enabled, approve] = useState(false)
+  const [emblemAllowed, allow] = useState(false)
   const [error, fail] = useState('')
   const valid = Number.isSafeInteger(limit) && limit >= 1 && limit <= 100
   function onError(e: unknown) {
@@ -465,12 +478,17 @@ export function LiveAdmin({ t, go }: AdminProps) {
     fail('')
     show('')
     try {
-      const updated = await api<Store>('/admin/companies/' + encodeURIComponent(selected.email), 'PATCH', {
-        approved: enabled,
-        limit,
-      })
+      const updated = await api<Store>(
+        '/admin/companies/' + encodeURIComponent(selected.email),
+        'PATCH',
+        {
+          ...(enabled !== selected.approved ? { approved: enabled } : {}),
+          ...(limit !== selected.limit ? { limit } : {}),
+          ...(emblemAllowed !== !!selected.emblemAllowed ? { emblemAllowed } : {}),
+        },
+      )
       setList((rows) => rows.map((old) => (old.email === selected.email ? updated : old)))
-      show('已更新 ' + updated.company + ' 的審核狀態與裝置上限。')
+      show('已更新 ' + updated.company + ' 的商家設定。')
       pick(null)
     } catch (e) {
       onError(e)
@@ -570,6 +588,7 @@ export function LiveAdmin({ t, go }: AdminProps) {
                     pick(c)
                     setLimit(c.limit)
                     approve(c.approved)
+                    allow(!!c.emblemAllowed)
                     show('')
                     fail('')
                   }}
@@ -591,13 +610,32 @@ export function LiveAdmin({ t, go }: AdminProps) {
                     />
                   </label>
                   <label>
-                    <input type="checkbox" checked={enabled} onChange={(e) => approve(e.target.checked)} />
+                    <input
+                      type="checkbox"
+                      checked={enabled}
+                      onChange={(e) => approve(e.target.checked)}
+                    />
                     核准此商家
                   </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={emblemAllowed}
+                      onChange={(e) => allow(e.target.checked)}
+                    />
+                    允許使用臺灣銀行行徽
+                  </label>
+                  <p className="muted">
+                    {c.emblemAllowed && !emblemAllowed
+                      ? '儲存後會關閉目前和歷史版本的行徽。再次開放後，商家須重新勾選。'
+                      : '可預先開放。平台備妥授權圖檔後，商家可自行選擇是否顯示。'}
+                  </p>
                   {(!valid || invalidCap) && (
                     <p className="au-error">上限須介於 1 到 100 且不低於目前使用量。</p>
                   )}
-                  {c.approved && !enabled && <p className="au-error">取消核准後商家將無法繼續使用看板。</p>}
+                  {c.approved && !enabled && (
+                    <p className="au-error">取消核准後商家將無法繼續使用看板。</p>
+                  )}
                   <div className="actions">
                     <button className="btn" disabled={busy} onClick={() => pick(null)}>
                       取消
@@ -605,7 +643,12 @@ export function LiveAdmin({ t, go }: AdminProps) {
                     <button
                       className="btn primary"
                       disabled={
-                        !valid || invalidCap || busy || (enabled === c.approved && limit === c.limit)
+                        !valid ||
+                        invalidCap ||
+                        busy ||
+                        (enabled === c.approved &&
+                          limit === c.limit &&
+                          emblemAllowed === !!c.emblemAllowed)
                       }
                       onClick={commit}
                     >

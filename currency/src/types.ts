@@ -15,6 +15,10 @@ export type Look = {
   lang: Lang
   flags: boolean
   bankEmblem?: boolean
+  showTitle?: boolean
+  showTime?: boolean
+  background?: 'theme' | 'solid' | 'none'
+  color?: string
   logo: string
   dark: boolean
   size: number
@@ -52,6 +56,8 @@ export type Store = {
   email: string
   limit: number
   approved: boolean
+  emblemAllowed?: boolean
+  demoEmblem?: string
   devices: Device[]
   pub: Publication
   history: Publication[]
@@ -69,7 +75,9 @@ export type Page =
   | 'settings'
   | 'register'
   | 'pair'
+export type BoardPatch = { look?: Partial<Look>; rates?: Rate[] }
 export type Context = {
+  changeBoard: (patch: BoardPatch) => void
   lang: Lang
   t: Text
   store: Store

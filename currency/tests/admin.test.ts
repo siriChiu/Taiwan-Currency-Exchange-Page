@@ -1,9 +1,32 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { afterDiscount, analyze, couponError, day, examples, isoDay } from '../src/adminLogic'
+import {
+  afterDiscount,
+  analyze,
+  couponError,
+  day,
+  emblemPatch,
+  examples,
+  isoDay,
+} from '../src/adminLogic'
+import { demoStore } from '../src/rates'
 import type { Coupon } from '../src/types'
 
 const now = Date.parse('2026-12-22T08:30:00+08:00')
+test('Revoking a demo company grant invalidates drafts and prevents history restoring the emblem', () => {
+  const s = demoStore()
+  assert.deepEqual(emblemPatch(s, true), { emblemAllowed: true })
+  s.emblemAllowed = true
+  s.pub.look.bankEmblem = true
+  s.history = [structuredClone(s.pub)]
+  const updated = { ...s, ...emblemPatch(s, false) }
+  assert.equal(updated.emblemAllowed, false)
+  assert.equal(updated.pub.id, s.pub.id + 1)
+  assert.equal(updated.pub.look.bankEmblem, false)
+  assert.equal(updated.history[0].look.bankEmblem, false)
+  assert.equal(s.history[0].look.bankEmblem, true)
+  assert.deepEqual(emblemPatch(updated, true), { emblemAllowed: true })
+})
 const list = examples(now)
 const prices = { M1: 599, M3: 1699, Y1: 5990 }
 const code: Coupon = {

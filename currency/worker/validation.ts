@@ -44,14 +44,43 @@ function logo(value: unknown) {
 }
 
 function appearance(input: unknown, allowEmblem: boolean): Look {
-  const { shop, theme, lang, flags, dark, size, logo: image, bankEmblem = false } = object(input)
+  const {
+    shop,
+    theme,
+    lang,
+    flags,
+    dark,
+    size,
+    logo: image,
+    bankEmblem = false,
+    showTitle = true,
+    showTime = true,
+    background = 'theme',
+    color,
+  } = object(input)
   ensure(theme === 'jade' || theme === 'classic' || theme === 'grid' || theme === 'focus')
   ensure(lang === 'zh' || lang === 'en' || lang === 'ja')
   ensure(typeof flags === 'boolean' && typeof dark === 'boolean')
   ensure(typeof size === 'number' && size >= 0.85 && size <= 1.2)
   ensure(typeof bankEmblem === 'boolean')
+  ensure(typeof showTitle === 'boolean' && typeof showTime === 'boolean')
+  ensure(background === 'theme' || background === 'solid' || background === 'none')
+  ensure(color === undefined || (typeof color === 'string' && /^#[a-f\d]{6}$/i.test(color)))
   if (bankEmblem) ensure(allowEmblem, 403, 'emblem_disabled')
-  return { shop: label(shop, 80), theme, lang, flags, dark, size, logo: logo(image), bankEmblem }
+  return {
+    shop: label(shop, 80),
+    theme,
+    lang,
+    flags,
+    dark,
+    size,
+    logo: logo(image),
+    bankEmblem,
+    showTitle,
+    showTime,
+    background,
+    color,
+  }
 }
 
 export function registration(body: Record<string, unknown>, authenticatedEmail: string) {
@@ -73,14 +102,15 @@ export function registration(body: Record<string, unknown>, authenticatedEmail: 
 }
 
 export function review(body: Record<string, unknown>, email: string) {
-  const { approved, limit } = body
-  ensure(approved !== undefined || limit !== undefined)
+  const { approved, limit, emblemAllowed } = body
+  ensure(approved !== undefined || limit !== undefined || emblemAllowed !== undefined)
+  ensure(emblemAllowed === undefined || typeof emblemAllowed === 'boolean')
   ensure(approved === undefined || typeof approved === 'boolean')
   ensure(
     limit === undefined ||
       (typeof limit === 'number' && Number.isInteger(limit) && limit >= 1 && limit <= 100),
   )
-  return { approved, limit, email: label(email, 254).toLowerCase() }
+  return { approved, limit, emblemAllowed, email: label(email, 254).toLowerCase() }
 }
 
 // The RPC hydrates base values under a row lock and validates rounded prices
@@ -96,7 +126,9 @@ export function publication(body: Record<string, unknown>, allowEmblem = false) 
     ensure(typeof code === 'string' && remaining.delete(code))
     ensure(typeof enabled === 'boolean' && typeof paused === 'boolean')
     ensure(mode === 'fixed' || mode === 'percent')
-    ensure(typeof precision === 'number' && Number.isInteger(precision) && precision >= 0 && precision <= 8)
+    ensure(
+      typeof precision === 'number' && Number.isInteger(precision) && precision >= 0 && precision <= 8,
+    )
     ensure(typeof deduction === 'string' && units(deduction) >= 0n)
     ensure(mode !== 'percent' || units(deduction) < 10000000000n)
     return { code, enabled, paused, mode, precision, deduction, base: '' }

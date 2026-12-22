@@ -9,8 +9,6 @@ import {
   Minus,
   Monitor,
   Plus,
-  RotateCcw,
-  Send,
   Store as StoreIcon,
 } from 'lucide-react'
 import { BankChoice, Board } from './Board'
@@ -33,6 +31,7 @@ function initial(storage: Storage | undefined, key: string, pub: Publication): D
     const data = JSON.parse(storage?.getItem(key) || 'null') as Draft | null
     if (
       data &&
+      data.pub.id === pub.id &&
       Number.isInteger(data.index) &&
       data.index >= 0 &&
       data.index <= 4 &&
@@ -49,7 +48,7 @@ function initial(storage: Storage | undefined, key: string, pub: Publication): D
       })
       const { lang, shop, theme } = data.pub.look
       return {
-        index: data.pub.id === pub.id ? data.index : 1,
+        index: data.index,
         pub: {
           ...pub,
           rates,
@@ -61,9 +60,9 @@ function initial(storage: Storage | undefined, key: string, pub: Publication): D
   return { index: 0, pub }
 }
 
-type SetupProps = Context & { publish: (p: Publication) => Promise<boolean> }
-export function Setup({ store, t, lang, demo, notify, publish, go }: SetupProps) {
-  const exampleOnly = !demo && !access(store.plan.end, store.plan.status, store.approved)
+export function Setup({ store, t, lang, demo, changeBoard, go }: Context) {
+  const allowed = access(store.plan.end, store.plan.status, store.approved)
+  const exampleOnly = !demo && !allowed
   const source = exampleOnly
     ? {
         ...store.pub,
@@ -81,10 +80,25 @@ export function Setup({ store, t, lang, demo, notify, publish, go }: SetupProps)
       return undefined
     }
   })()
-  const [{ index, pub }, set] = useState(() => initial(storage, key, source))
+  const [draft, set] = useState(() => initial(storage, key, source))
+  const { index } = draft
   const [target, select] = useState('')
-  const [saving, busy] = useState(false)
   const [local, persist] = useState(!!storage)
+  const [typing, setTyping] = useState<string | null>(null)
+  const [editing, setEditing] = useState<{ code: string; value: string } | null>(null)
+  // Active accounts edit the latest revision. An inactive account can rehearse locally.
+  const base = allowed ? store.pub : draft.pub
+  const pub = {
+    ...base,
+    look: {
+      ...base.look,
+      shop: typing ?? base.look.shop,
+      bankEmblem: !!store.emblemAllowed && !!base.look.bankEmblem,
+    },
+    rates: editing
+      ? base.rates.map((r) => (r.code === editing.code ? { ...r, deduction: editing.value } : r))
+      : base.rates,
+  }
   const [batch, setBatch] = useState(false)
   const title = useRef<HTMLHeadingElement>(null)
   const finished = useRef(false)
@@ -93,56 +107,12 @@ export function Setup({ store, t, lang, demo, notify, publish, go }: SetupProps)
   const chosen = selected.find((r) => r.code === target) ?? selected[0]
   const invalid = selected.find((r) => !quote({ ...r, paused: false }))
   const complete = !!look.shop.trim() && selected.some((r) => quote(r)) && !invalid
-  const conflict =
-    pub.id !== store.pub.id ||
-    pub.rates.some((r) => source.rates.find((x) => x.code === r.code)?.base !== r.base)
-  const allowed = access(store.plan.end, store.plan.status, store.approved)
   const detail = [
-    [
-      t('店家資訊', 'Store', '店舗情報'),
-      t('你的看板叫什麼名字？', 'Name your display', '看板に店名を表示'),
-      t(
-        '輸入顧客看到的店名，選擇看板語言。',
-        'Enter the public store name and display language.',
-        'お客様に表示する店名と言語を設定します。',
-      ),
-    ],
-    [
-      t('幣別', 'Currencies', '通貨'),
-      t('店裡收哪些外幣？', 'Which currencies do you accept?', '取り扱う通貨を選択'),
-      t(
-        '僅選擇有現鈔買入價的受理幣別。',
-        'Choose currencies with a cash buying rate.',
-        '現金買取価格のある通貨だけ選択できます。',
-      ),
-    ],
-    [
-      t('差價', 'Pricing', '差額'),
-      t('每單位少付多少？', 'Set your deductions', '差額を調整'),
-      t(
-        '逐幣調整，或用相同比例一次設定。',
-        'Set each currency or apply one percentage to all.',
-        '通貨別に調整、または同じ割合を一括設定できます。',
-      ),
-    ],
-    [
-      t('版型', 'Layout', 'レイアウト'),
-      t('選擇看板樣式', 'Choose a layout', '看板のデザインを選択'),
-      t(
-        '日後可以在看板樣式中調整店標、配色與字級。',
-        'Adjust branding, colors and text size later.',
-        'ロゴや配色、文字サイズは後から変更できます。',
-      ),
-    ],
-    [
-      t('確認', 'Review', '確認'),
-      t('確認收購價', 'Review buying rates', '買取レートを確認'),
-      t(
-        '以下金額均為每 1 單位外幣可換的新臺幣。',
-        'Amounts are in TWD per unit of foreign currency.',
-        '外貨1単位あたりの台湾ドルを表示します。',
-      ),
-    ],
+    [t('店家', 'Store', '店名'), t('店名與語言', 'Name and language', '店名と言語')],
+    [t('幣別', 'Currencies', '通貨'), t('選擇幣別', 'Choose currencies', '通貨を選択')],
+    [t('差價', 'Pricing', '差額'), t('調整差價', 'Adjust deductions', '差額を調整')],
+    [t('版型', 'Layout', 'デザイン'), t('選擇版型', 'Choose layout', 'レイアウトを選択')],
+    [t('確認', 'Review', '確認'), t('確認價格', 'Review rates', 'レートの確認')],
   ]
   const names = [
     t('珠寶雙欄', 'Jade', 'ジュエリー'),
@@ -152,18 +122,29 @@ export function Setup({ store, t, lang, demo, notify, publish, go }: SetupProps)
   ]
   const jump = (n: number) => {
     set({ index: n, pub })
+    setEditing(null)
+    setTyping(null)
     setBatch(false)
     requestAnimationFrame(() => {
       title.current?.focus({ preventScroll: true })
       title.current?.scrollIntoView({ block: 'nearest' })
     })
   }
-  const editLook = (changes: Partial<Look>) =>
-    set({ index, pub: { ...pub, look: { ...look, ...changes } } })
-  const editRates = (fn: (rate: Rate) => Rate) => set({ index, pub: { ...pub, rates: rates.map(fn) } })
+  const editLook = (changes: Partial<Look>) => {
+    if (!allowed) set({ index, pub: { ...pub, look: { ...look, ...changes } } })
+    else if (changes.shop === undefined || changes.shop.trim()) changeBoard({ look: changes })
+  }
+  const editRates = (fn: (rate: Rate) => Rate) => {
+    const next = rates.map(fn)
+    if (!allowed) set({ index, pub: { ...pub, rates: next } })
+    else if (next.some((r) => r.enabled) && next.every((r) => !r.enabled || quote({ ...r, paused: false })))
+      changeBoard({ rates: next })
+  }
   const editOne = (changes: Partial<Rate>) => {
     setBatch(false)
-    editRates((r) => (r.code === chosen.code ? { ...r, ...changes } : r))
+    const next = { ...chosen, ...changes }
+    setEditing(quote({ ...next, paused: false }) ? null : { code: chosen.code, value: next.deduction })
+    editRates((r) => (r.code === chosen.code ? next : r))
   }
   const nextOk = [
     !!look.shop.trim(),
@@ -181,52 +162,30 @@ export function Setup({ store, t, lang, demo, notify, publish, go }: SetupProps)
   useEffect(() => {
     if (finished.current) return
     try {
-      storage?.setItem(key, JSON.stringify({ index, pub }))
+      storage?.setItem(key, JSON.stringify({ index, pub: allowed ? store.pub : pub }))
     } catch {
       persist(false)
     }
-  }, [index, pub, key, storage])
-  const finish = async () => {
-    if (saving || !nextOk || conflict) return
+  }, [index, draft, allowed, store.pub, key, storage])
+  const finish = () => {
+    if (!nextOk) return
     if (!allowed) {
       go('billing')
       return
     }
-    busy(true)
+    if (!store.history.length) changeBoard({ look: pub.look, rates: pub.rates })
+    finished.current = true
     try {
-      if (
-        await publish({ ...pub, look: { ...look, shop: look.shop.trim() }, id: pub.id + 1, at: Date.now() })
-      ) {
-        finished.current = true
-        try {
-          storage?.removeItem(key)
-        } catch {}
-        notify(t('看板已發布', 'Display published', '看板を公開しました'))
-        go('rates')
-      }
-    } catch {
-      notify(
-        t(
-          '未能發布，請重試。',
-          'Unable to publish. Try again.',
-          '公開できませんでした。再試行してください。',
-        ),
-      )
-    } finally {
-      busy(false)
-    }
-  }
-  const reset = () => {
-    set({ index: 0, pub: source })
-    select('')
-    setBatch(false)
+      storage?.removeItem(key)
+    } catch {}
+    go('display')
   }
   return (
     <section className="cw-setup">
       {exampleOnly && (
         <div className="warning">
           {t(
-            '試排使用示範行情，啟用後請用正式基準重新核對。',
+            '試排中，啟用後請確認匯率。',
             'Sample rates. Review the live feed after activation.',
             'サンプルレートです。利用開始後に再確認してください。',
           )}
@@ -237,11 +196,9 @@ export function Setup({ store, t, lang, demo, notify, publish, go }: SetupProps)
           <h1 ref={title} tabIndex={-1}>
             {t('初始設定', 'Quick setup', '初期設定')}
           </h1>
-          <p className="muted">
-            {local
-              ? t('草稿自動儲存在此瀏覽器', 'Draft saved in this browser', 'このブラウザに下書きを自動保存')
-              : t('此瀏覽器無法保存草稿', 'Draft storage unavailable', '下書きを保存できません')}
-          </p>
+          {!local && (
+            <p className="muted">{t('無法保存進度', 'Progress unavailable', '進捗を保存できません')}</p>
+          )}
         </div>
         <button className="btn" onClick={() => go('rates')}>
           {t('稍後繼續', 'Finish later', 'あとで続ける')}
@@ -255,7 +212,7 @@ export function Setup({ store, t, lang, demo, notify, publish, go }: SetupProps)
               <button
                 aria-label={name}
                 aria-current={i === index ? 'step' : undefined}
-                disabled={i >= index || saving}
+                disabled={i >= index}
                 onClick={() => jump(i)}
               >
                 <i>{i < index ? <Check size={15} /> : i + 1}</i>
@@ -270,7 +227,7 @@ export function Setup({ store, t, lang, demo, notify, publish, go }: SetupProps)
               {detail[index][0]}　{index + 1} / 5
             </div>
             <h2>{detail[index][1]}</h2>
-            <p className="muted">{detail[index][2]}</p>
+
             {index === 0 && (
               <>
                 <label className="setup-label" htmlFor="setup-name">
@@ -281,8 +238,15 @@ export function Setup({ store, t, lang, demo, notify, publish, go }: SetupProps)
                   className="field"
                   id="setup-name"
                   value={look.shop}
-                  maxLength={32}
-                  onChange={(e) => editLook({ shop: e.target.value })}
+                  maxLength={80}
+                  onChange={(e) => {
+                    setTyping(e.target.value)
+                    if (!(e.nativeEvent as InputEvent).isComposing) editLook({ shop: e.target.value })
+                  }}
+                  onCompositionEnd={(e) => editLook({ shop: e.currentTarget.value })}
+                  onBlur={() => {
+                    if (typing?.trim()) setTyping(null)
+                  }}
                 />
                 <div className="setup-label">
                   <Globe2 size={16} />
@@ -307,7 +271,7 @@ export function Setup({ store, t, lang, demo, notify, publish, go }: SetupProps)
                     <button
                       key={r.code}
                       aria-pressed={r.enabled}
-                      disabled={!r.enabled && units(r.base) <= 0n}
+                      disabled={r.enabled ? selected.length === 1 : units(r.base) <= 0n}
                       onClick={() =>
                         editRates((x) => (x.code === r.code ? { ...x, enabled: !x.enabled } : x))
                       }
@@ -334,6 +298,7 @@ export function Setup({ store, t, lang, demo, notify, publish, go }: SetupProps)
                       aria-pressed={chosen.code === r.code}
                       onClick={() => {
                         select(r.code)
+                        setEditing(null)
                         setBatch(false)
                       }}
                     >
@@ -420,7 +385,11 @@ export function Setup({ store, t, lang, demo, notify, publish, go }: SetupProps)
                     onClick={() => editLook({ theme })}
                   >
                     <div className="setup-mini" aria-hidden="true">
-                      <Board pub={{ ...pub, look: { ...look, theme } }} demo={demo || exampleOnly} />
+                      <Board
+                        demoEmblem={store.emblemAllowed ? store.demoEmblem : undefined}
+                        pub={{ ...pub, look: { ...look, theme } }}
+                        demo={demo || exampleOnly}
+                      />
                     </div>
                     <span>
                       {names[i]}
@@ -430,7 +399,15 @@ export function Setup({ store, t, lang, demo, notify, publish, go }: SetupProps)
                 ))}
               </div>
             )}
-            {index === 3 && <BankChoice look={look} t={t} patch={editLook} />}
+            {index === 3 && (
+              <BankChoice
+                demoEmblem={store.demoEmblem}
+                allowed={store.emblemAllowed}
+                look={look}
+                t={t}
+                patch={editLook}
+              />
+            )}
             {index === 4 && (
               <>
                 <div className="setup-review">
@@ -453,25 +430,13 @@ export function Setup({ store, t, lang, demo, notify, publish, go }: SetupProps)
                     </button>
                   ))}
                 </div>
-                <p className="muted">
-                  {!store.approved
-                    ? t(
-                        '草稿已保留，通過審核後即可啟用。',
-                        'Approval is required to activate.',
-                        '承認後に有効化できます。',
-                      )
-                    : !allowed
-                      ? t(
-                          '先啟用試用或訂閱，再回來發布。',
-                          'Activate a trial or subscribe before publishing.',
-                          '公開するには体験または契約を開始してください。',
-                        )
-                      : t(
-                          '確認後，所有看板將立即套用這組設定。',
-                          'All displays will update once published.',
-                          '公開後すべての看板に反映されます。',
-                        )}
-                </p>
+                {!allowed && (
+                  <p className="muted">
+                    {!store.approved
+                      ? t('等待審核', 'Pending approval', '承認待ち')
+                      : t('請啟用試用或訂閱', 'Start trial or subscribe', '体験または契約を開始')}
+                  </p>
+                )}
               </>
             )}
             {!nextOk && (
@@ -496,7 +461,11 @@ export function Setup({ store, t, lang, demo, notify, publish, go }: SetupProps)
               {t('即時預覽', 'Preview', 'プレビュー')}
             </div>
             <div className="setup-screen">
-              <Board pub={pub} demo={demo || exampleOnly} />
+              <Board
+                demoEmblem={store.emblemAllowed ? store.demoEmblem : undefined}
+                pub={pub}
+                demo={demo || exampleOnly}
+              />
             </div>
             <p>
               {look.shop} · {names[themes.indexOf(look.theme)]} · {selected.length}{' '}
@@ -504,34 +473,21 @@ export function Setup({ store, t, lang, demo, notify, publish, go }: SetupProps)
             </p>
           </div>
         </div>
-        {conflict && (
-          <div className="setup-conflict">
-            {t(
-              '已有新版，請重新載入再確認。',
-              'New version available. Reload to review.',
-              '新しい版を再読み込みしてください。',
-            )}
-            <button className="btn" onClick={reset}>
-              <RotateCcw size={16} />
-              {t('載入新版', 'Reload', '再読込')}
-            </button>
-          </div>
-        )}
         <div className="setup-footer">
-          <button className="btn ghost" disabled={index === 0 || saving} onClick={() => jump(index - 1)}>
+          <button className="btn ghost" disabled={index === 0} onClick={() => jump(index - 1)}>
             <ArrowLeft size={16} />
             {t('上一步', 'Back', '戻る')}
           </button>
           <button
             className="btn primary"
-            disabled={!nextOk || saving || conflict}
+            disabled={!nextOk}
             onClick={() => (index === 4 ? finish() : jump(index + 1))}
           >
             {index === 4 ? (
               allowed ? (
                 <>
-                  <Send size={16} />
-                  {t('確認並發布', 'Publish', '公開する')}
+                  <Check size={16} />
+                  {t('完成', 'Done', '完了')}
                 </>
               ) : (
                 t('查看訂閱', 'Subscription', '契約管理')

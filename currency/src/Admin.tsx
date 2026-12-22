@@ -27,11 +27,13 @@ import {
   couponError,
   cycles,
   day,
+  emblemPatch,
   examples,
   isoDay,
   labels,
 } from './adminLogic'
 import type { Context, Coupon, Cycle, Plan } from './types'
+import { readLogo } from './Board'
 import './Admin.css'
 
 const tabs = [
@@ -60,6 +62,8 @@ type Business = {
   contact: string
   email: string
   approved: boolean
+  emblemAllowed: boolean
+  demoEmblem?: string
   state: string
   tier: string
   due: number
@@ -78,6 +82,7 @@ function fixtures(date: number): Business[] {
       contact: ['余小姐', '李先生', '蔡先生', '鄭小姐', '林小姐', '王小姐', '徐小姐'][i],
       email: 'sample' + (i + 1) + '@example.com',
       approved: i !== 6,
+      emblemAllowed: false,
       state: i === 6 ? '待審核' : i === 5 ? '試用中' : i === 3 ? '已取消待到期' : '訂閱中',
       tier: p ? labels[p.cycle] : '—',
       due: i === 6 ? 0 : date + [31, 363, 85, 19, 344, 3][i] * day,
@@ -104,6 +109,8 @@ function merchant(store: Context['store']): Business {
     contact: store.contact,
     email: store.email,
     approved: store.approved,
+    emblemAllowed: !!store.emblemAllowed,
+    demoEmblem: store.demoEmblem,
     state: store.approved
       ? p.status === 'paid' && !p.auto
         ? '已取消待到期'
@@ -474,6 +481,9 @@ function Companies(props: CompanyProps) {
       const p = store.plan
       const trial = p.status === 'new' || p.status === 'expired'
       save({
+        ...emblemPatch(store, next.emblemAllowed && store.demoEmblem === next.demoEmblem),
+        emblemAllowed: next.emblemAllowed,
+        demoEmblem: next.emblemAllowed ? next.demoEmblem : '',
         approved: next.approved,
         limit: next.limit,
         ...(next.due !== p.end
@@ -592,6 +602,11 @@ function MerchantDetail({
   const [limit, cap] = useState(b.limit),
     [days, grant] = useState(7)
   const [reason, write] = useState('')
+  const [emblemAllowed, allow] = useState(!!b.emblemAllowed)
+  const [demoEmblem, setEmblem] = useState(b.demoEmblem)
+  const [reading, setReading] = useState(false)
+  const [assetError, setAssetError] = useState(false)
+  const emblemChange = !!b.emblemAllowed === emblemAllowed ? '' : emblemAllowed ? '開放行徽' : '撤銷行徽'
   const bad = !Number.isSafeInteger(limit) || limit < Math.max(1, b.active)
   const due = Math.max(Date.now(), b.due) + days * day
   const canGift = Number.isSafeInteger(days) && days > 0 && days <= 3650 && b.approved && b.renew === 0
@@ -629,6 +644,66 @@ function MerchantDetail({
         <input type="number" min={1} step={1} value={limit || ''} onChange={(e) => cap(+e.target.value)} />
       </label>
       {bad && <p className="am-error">上限需為正整數，低於現有用量前請先登出裝置。</p>}
+      <div className="am-summary">
+        <label className="am-check">
+          <input type="checkbox" checked={emblemAllowed} onChange={(e) => allow(e.target.checked)} />
+          允許使用臺灣銀行行徽
+        </label>
+        <p>
+          {b.emblemAllowed && !emblemAllowed
+            ? '儲存後會關閉目前和歷史版本的行徽。再次開放後，商家須重新勾選。'
+            : '可預先開放。平台備妥授權圖檔後，商家可自行選擇是否顯示。'}
+        </p>
+        {emblemAllowed && (
+          <>
+            <label>
+              行徽圖檔 · 僅供本機測試
+              <input
+                aria-label="行徽圖檔"
+                type="file"
+                accept="image/png,image/webp"
+                disabled={reading}
+                onChange={async (e) => {
+                  const file = e.currentTarget.files?.[0]
+                  e.currentTarget.value = ''
+                  if (!file) return
+                  setReading(true)
+                  setAssetError(false)
+                  try {
+                    setEmblem(await readLogo(file))
+                  } catch {
+                    setAssetError(true)
+                  } finally {
+                    setReading(false)
+                  }
+                }}
+              />
+            </label>
+            {assetError && <p className="am-error">請使用 2 MB 以內的 PNG 或 WebP。</p>}
+            {demoEmblem && (
+              <div className="am-line">
+                <img
+                  src={demoEmblem}
+                  alt="行徽預覽"
+                  width="42"
+                  height="42"
+                  style={{ objectFit: 'contain' }}
+                />
+                <button
+                  className="btn"
+                  disabled={reading}
+                  onClick={() => {
+                    setEmblem('')
+                    setAssetError(false)
+                  }}
+                >
+                  移除圖檔
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
       <div className="am-row">
         {!own && !b.approved && b.state === '待審核' && (
           <button
@@ -641,15 +716,29 @@ function MerchantDetail({
         )}
         <button
           className="btn primary"
-          disabled={bad || !reason.trim()}
+          disabled={bad || !reason.trim() || reading}
           onClick={() =>
             update(
-              { ...b, approved: true, limit, state: b.approved ? b.state : '尚未啟用' },
-              (b.approved ? '修改上限' : '核准') + ' ' + limit + ' 台 · ' + reason,
+              {
+                ...b,
+                approved: true,
+                limit,
+                emblemAllowed,
+                demoEmblem: emblemAllowed ? demoEmblem : '',
+                state: b.approved ? b.state : '尚未啟用',
+              },
+              [
+                (b.approved ? '登入上限' : '核准') + ' ' + limit + ' 台',
+                emblemChange,
+                demoEmblem !== b.demoEmblem ? '更新行徽圖檔' : '',
+                reason,
+              ]
+                .filter(Boolean)
+                .join(' · '),
             )
           }
         >
-          {b.approved ? '更新上限' : '核准商家'}
+          {b.approved ? '儲存設定' : '核准商家'}
         </button>
       </div>
       {b.approved && (
