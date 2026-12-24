@@ -2,7 +2,7 @@
 
 這是為銀樓、珠寶店及外幣收兌商開發的店內收購價看板。管理端設定固定扣減或百分比，店內螢幕只顯示每單位外幣可換得的新臺幣。本專案不受理兌換委託、保存顧客資料或執行交易。
 
-依 [原專案 subscribe_version 分支 958852a](https://github.com/siriChiu/Taiwan-Currency-Exchange-Page/tree/958852a005000e76f9a583ecacb725fa50684b48) 的方向與 v1.0 規格重寫。採 React、Vite、TypeScript、Cloudflare Workers、Supabase Auth 與 PostgreSQL。可在獨立測試環境建立試用商家。正式收款、正式行情與網域尚未啟用。
+依 [原專案 subscribe_version 分支 958852a](https://github.com/siriChiu/Taiwan-Currency-Exchange-Page/tree/958852a005000e76f9a583ecacb725fa50684b48) 的方向與 v1.0 規格重寫。採 React、Vite、TypeScript、Cloudflare Workers、Supabase Auth 與 PostgreSQL。可在獨立測試環境建立試用商家。測試站已公開，正式收款、正式行情與正式網域尚未啟用。
 
 ## 快速體驗
 
@@ -18,19 +18,20 @@
 
 ## dev 測試站
 
-開發分支為 `dev`，保留上一代專案在父目錄。測試站為獨立的 Cloudflare Worker，採私人存取，沒有掛接正式網域、排程、金鑰或資料庫。站內操作只保存在目前瀏覽器。請用同一瀏覽器的兩個分頁開啟 `/app` 與 `/display` 測試自動同步。測試站沒有真實登入、每小時行情、跨裝置配對、預載行徽或金流。請勿輸入真實資料或依示範報價交易。管理中心用 `/admin`，設定精靈用 `/setup`。
+[開啟測試看板](https://currency-dev.corewise.me/) · [調整匯率](https://currency-dev.corewise.me/app) · [看板外觀](https://currency-dev.corewise.me/app/appearance) · [管理中心](https://currency-dev.corewise.me/admin) · [初始設定](https://currency-dev.corewise.me/setup)
 
-在本目錄執行 `npm run check:dev` 會檢查測試網域、建置示範版、測試 13 個路徑及拒絕 API 寫入，並以 `wrangler.dev.jsonc` 預演獨立 Worker 封裝。產物位於 `dev-dist/index.js`。原有私人預覽站採單次發布，GitHub push 不會更新該站。
+知道網址的人都可直接開啟，無須登入 Cloudflare。開發分支為 `dev`，上一代專案保留在父目錄。測試站使用獨立的 Cloudflare Worker `corewise-currency-dev`，只提供示範介面，未接正式網域、排程、金鑰或資料庫。頁面已設為 `noindex`，包括管理中心在內的所有示範頁仍可公開瀏覽。請使用虛構資料，勿依示範價格交易。
+
+設定只保存在目前瀏覽器與網域。使用同一瀏覽器的兩個分頁開啟 `/app` 和 `/display` 即可測試同步。手機和電視可各自開啟，兩者不會相互連動。舊預覽站的設定不會轉移。測試站沒有真實帳戶、每小時行情、跨裝置配對、預載行徽或金流。
 
 ### Cloudflare 測試網域
 
-`currency-dev.corewise.me` 是測試目標。設定檔本身不代表已部署。正式服務保留 `currency.corewise.me`。切換網域後，瀏覽器會有獨立的測試資料。
+`currency-dev.corewise.me` 已以 Custom Domain 綁定測試 Worker。正式服務保留 `currency.corewise.me`。原有私人預覽站採單次發布，GitHub push 不會更新該站。
 
-1. 確認 Cloudflare 的 `corewise.me` 已啟用，檢查測試主機名稱的 DNS、Worker 網域與路由。如已有其他服務，先停止並查明用途。請勿改根網域、郵件或正式站紀錄。
-2. 先在 Cloudflare Access 保護整個測試主機名稱，限制為站主帳號。不要將政策套到整個帳號。測試版的管理入口僅供模擬操作。
-3. 在 Workers Builds 選取此存放庫，Worker 名稱填 `corewise-currency-dev`，分支填 `dev`，根目錄填 `currency`，建置指令填 `npm test`，部署指令填 `npm run deploy:dev`。關閉其他分支建置。使用 Node.js 24，保留自動安裝依賴。部署指令會重新建置並指定測試設定檔，請勿使用預設的 `wrangler deploy`。
-4. 也可在已授權的開發機執行 `npm ci`、`npm run check:dev`、`npm run deploy:dev`。Cloudflare Custom Domain 會建立測試主機的 DNS 與憑證。不要另加指向舊私人預覽站的 CNAME。
-5. 驗收時先用登出狀態確認 Access 阻擋匿名訪問。登入後確認首頁看板、調價、自動儲存及 `/admin`，並確認 `/api/me` 回傳 404。若需回復，先停用測試自動建置，再回復該 Worker 版本或移除測試網域，最後才移除其 Access 規則。
+1. **手動部署**。在已授權的開發機進入 `dev` 分支的 `currency/` 目錄，使用 Node.js 24，依序執行 `npm ci`、`npm test`、`npm run check:dev` 和 `npm run deploy:dev`。檢查指令會核對測試目標、建置示範版、驗證 13 個頁面及 API 寫入限制，再以 `wrangler.dev.jsonc` 預演封裝。產物為 `dev-dist/index.js`。請勿使用預設的 `wrangler deploy`。
+2. **GitHub 自動部署尚未連接**。在現有測試 Worker 的 Settings → Builds → Connect 選 GitHub，指定 `siriChiu/Taiwan-Currency-Exchange-Page`，分支 `dev`，根目錄 `currency`，建置指令 `npm test`，部署指令 `npm run deploy:dev`。保留自動安裝依賴，使用 Node.js 24 並關閉其他分支建置。部署指令會重建並指定測試設定檔。
+3. **驗收**。以無痕視窗開啟首頁，確認不需登入即可看到完整看板。點看板進設定，調價後返回看板再重新整理，核對價格仍保留。檢查 `/admin` 為示範後台，`/api/me` 回傳 404。
+4. **回復**。如已連接自動部署，先暫停測試建置，再回復該 Worker 的版本。僅在需要下線時移除該測試網域。不要另加指向舊預覽站的 CNAME，也不要修改根網域、郵件或正式站紀錄。
 
 ## 開發環境
 
