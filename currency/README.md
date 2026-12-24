@@ -20,7 +20,17 @@
 
 開發分支為 `dev`，保留上一代專案在父目錄。測試站為獨立的 Cloudflare Worker，採私人存取，沒有掛接正式網域、排程、金鑰或資料庫。站內操作只保存在目前瀏覽器。請用同一瀏覽器的兩個分頁開啟 `/app` 與 `/display` 測試自動同步。測試站沒有真實登入、每小時行情、跨裝置配對、預載行徽或金流。請勿輸入真實資料或依示範報價交易。管理中心用 `/admin`，設定精靈用 `/setup`。
 
-在本目錄執行 `npm run check:dev` 會強制建置示範版、測試 13 個路徑及拒絕 API 寫入，並以 `wrangler.dev.jsonc` 預演獨立 Worker 封裝。產物位於 `dev-dist/index.js`。部署採單次發布，GitHub push 不會自動更新託管版本。請勿將測試站綁至正式網址。連線模式另依下方說明設定。
+在本目錄執行 `npm run check:dev` 會檢查測試網域、建置示範版、測試 13 個路徑及拒絕 API 寫入，並以 `wrangler.dev.jsonc` 預演獨立 Worker 封裝。產物位於 `dev-dist/index.js`。原有私人預覽站採單次發布，GitHub push 不會更新該站。
+
+### Cloudflare 測試網域
+
+`currency-dev.corewise.me` 是測試目標。設定檔本身不代表已部署。正式服務保留 `currency.corewise.me`。切換網域後，瀏覽器會有獨立的測試資料。
+
+1. 確認 Cloudflare 的 `corewise.me` 已啟用，檢查測試主機名稱的 DNS、Worker 網域與路由。如已有其他服務，先停止並查明用途。請勿改根網域、郵件或正式站紀錄。
+2. 先在 Cloudflare Access 保護整個測試主機名稱，限制為站主帳號。不要將政策套到整個帳號。測試版的管理入口僅供模擬操作。
+3. 在 Workers Builds 選取此存放庫，Worker 名稱填 `corewise-currency-dev`，分支填 `dev`，根目錄填 `currency`，建置指令填 `npm test`，部署指令填 `npm run deploy:dev`。關閉其他分支建置。使用 Node.js 24，保留自動安裝依賴。部署指令會重新建置並指定測試設定檔，請勿使用預設的 `wrangler deploy`。
+4. 也可在已授權的開發機執行 `npm ci`、`npm run check:dev`、`npm run deploy:dev`。Cloudflare Custom Domain 會建立測試主機的 DNS 與憑證。不要另加指向舊私人預覽站的 CNAME。
+5. 驗收時先用登出狀態確認 Access 阻擋匿名訪問。登入後確認首頁看板、調價、自動儲存及 `/admin`，並確認 `/api/me` 回傳 404。若需回復，先停用測試自動建置，再回復該 Worker 版本或移除測試網域，最後才移除其 Access 規則。
 
 ## 開發環境
 

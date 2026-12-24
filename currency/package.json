@@ -14,7 +14,8 @@
     "test:ui": "npm run offline && node tests/app-browser.mjs && node tests/board-browser.mjs && node tests/kiosk-browser.mjs",
     "verify": "npm run build && npm test && npm run check:worker && npm run test:ui",
     "build:dev": "tsc --noEmit && npm run offline && node scripts/dev-worker.mjs",
-    "check:dev": "npm run build:dev && wrangler deploy --dry-run --config wrangler.dev.jsonc"
+    "check:dev": "node scripts/check-dev-target.mjs && npm run build:dev && wrangler deploy --dry-run --config wrangler.dev.jsonc",
+    "deploy:dev": "node scripts/check-dev-target.mjs && npm run build:dev && wrangler deploy --config wrangler.dev.jsonc"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.55.0",
