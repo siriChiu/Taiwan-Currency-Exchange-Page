@@ -71,6 +71,8 @@ const errors = [],
 let fresh = true,
   registered = false,
   linkRequested = false,
+  otpEmail = '',
+  adminLinkRequested = false,
   challenge = false,
   admins = 0,
   enrolls = 0
@@ -125,6 +127,8 @@ await context.route('**/*', async (route) => {
     if (path === '/auth/v1/otp') {
       const data = req.postDataJSON()
       const redirect = new URL(url.searchParams.get('redirect_to'))
+      otpEmail = data.email
+      if (redirect.pathname === '/admin') adminLinkRequested = data.create_user === true
       linkRequested = Boolean(
         data.code_challenge && redirect.origin === app && redirect.pathname === '/signup',
       )
@@ -137,7 +141,7 @@ await context.route('**/*', async (route) => {
       user.email = data.email || owner
       return response(session())
     }
-    if (path === '/auth/v1/verify') return response(session())
+    if (path === '/auth/v1/verify') { user.email = otpEmail || owner; return response(session()) }
     if (path === '/auth/v1/user') return response(user)
     if (path === '/auth/v1/logout') return route.fulfill({ status: 204, headers })
     if (path === '/auth/v1/factors') {
@@ -234,7 +238,19 @@ try {
   await expect(p.getByRole('alert')).toContainText('沒有管理權限')
   assert.equal(enrolls, 0)
   assert.equal(admins, 0)
-  await login(reviewer)
+  await button('首次設定／忘記密碼').click()
+  await heading('管理員驗證信箱')
+  await expect(p.getByLabel('公司名稱')).toHaveCount(0)
+  await p.getByLabel('Email').fill(reviewer)
+  await button('寄送驗證信').click()
+  await heading('驗證電子郵件')
+  assert(adminLinkRequested)
+  await p.getByLabel('驗證碼').fill('101010')
+  await button('驗證信箱').click()
+  await heading('設定登入密碼')
+  assert.equal(admins, 0)
+  await p.locator('input[type=password]').fill('local-fixture-admin')
+  await button('更新密碼').click()
   await heading('設定驗證器')
   await expect(p.locator('.au-enroll img')).toBeVisible()
   assert.equal(enrolls, 1)
@@ -262,7 +278,7 @@ try {
   assert.equal(admins, 2)
   assert.deepEqual(errors, [])
   console.log(
-    'Live UI with mocked HTTP: PKCE signup, email OTP recovery, review, missing rates, first setup, autosave, pairing, admin MFA and no subscriptions passed.',
+    'Live UI with mocked HTTP: PKCE signup, email OTP recovery, review, missing rates, first setup, autosave, pairing, first admin email setup, admin MFA and no subscriptions passed.',
   )
 } finally {
   await browser.close()

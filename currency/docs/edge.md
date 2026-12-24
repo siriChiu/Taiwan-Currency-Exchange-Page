@@ -4,22 +4,20 @@
 
 ## 開通流程
 
-1. 建立專用的 Supabase 專案。啟用 Email 註冊、強制信箱確認及管理員 TOTP。Site URL 設為連線站的 HTTPS 網址，Redirect URLs 明列該站的 `/signup` 和 `/login`。驗證信可包含 `{{ .Token }}` 或預設驗證連結。PKCE 驗證連結須在申請時的同一瀏覽器開啟。Supabase 預設寄信服務僅提供團隊成員測試，開放其他店家前請設定 [自訂 SMTP](https://supabase.com/docs/guides/auth/auth-smtp)，實測外部信箱註冊和重設密碼。
-2. 確認目標專案及既有遷移。依序執行 `supabase/migrations/` 中尚未套用的檔案。只對 Data API 暴露 public，勿加入 cw。四份檔案依序為 `202612220001_currency.sql`、`202612220002_emblem.sql`、`202612240001_approval.sql`、`202612240002_worker_access.sql`。第三份解除所有已核准商家的試用期限與訂閱條件，保留舊紀錄。正式更新前請先確認目標，勿套用到其他既有付費服務。
-3. 在 Supabase Auth 使用專屬管理員帳號，先完成信箱驗證。管理員不可兼任店家。從 Auth 取得該帳號 UUID，使用下列 SQL 核對信箱與身分並確認只新增預期的一筆。登入 `/admin` 時先核對密碼與資格，第一次以驗證器掃碼加入 TOTP。通過雙重驗證後才能取得公司資料或更新行情。移除管理員時刪除對應名單列。
+1. 建立專用的 Supabase 專案。啟用 Email 註冊、強制信箱確認及管理員 TOTP。Site URL 設為連線站的 HTTPS 網址，Redirect URLs 明列該站的 `/signup`、`/login` 和 `/admin`。驗證信可包含 `{{ .Token }}` 或預設驗證連結。PKCE 驗證連結須在申請時的同一瀏覽器開啟。Supabase 預設寄信服務僅提供團隊成員測試，開放其他店家前請設定 [自訂 SMTP](https://supabase.com/docs/guides/auth/auth-smtp)，實測外部信箱註冊和重設密碼。
+2. 確認目標專案及既有遷移。依序執行 `supabase/migrations/` 中尚未套用的檔案。只對 Data API 暴露 public，勿加入 cw。五份檔案依序為 `202612220001_currency.sql`、`202612220002_emblem.sql`、`202612240001_approval.sql`、`202612240002_worker_access.sql`、`202612240003_admin_invites.sql`。第三份解除所有已核准商家的試用期限與訂閱條件，保留舊紀錄。正式更新前請先確認目標，勿套用到其他既有付費服務。
+3. 由操作人員將唯一已授權的管理員信箱加入下方一次性邀請名單。管理員不可兼任店家。在 `/admin` 選「首次設定／忘記密碼」，完成信箱驗證、設定密碼及掃碼加入 TOTP。只有信箱確認後且符合未使用邀請的 Auth 帳號能入管理員名單。邀請使用後不能再次加入，帳號刪除亦同。通過雙重驗證前無法取得公司資料或更新行情。
 4. 在受控工作環境以環境變數設定 `SUPABASE_URL` 與該專案的 `SUPABASE_ANON_KEY`（`sb_publishable_` 開頭）。在 `currency/` 執行 `node scripts/prepare-access.mjs`，只會輸出可登記摘要的 SQL。以專案管理員執行這一行 SQL，再執行 `node scripts/check-access.mjs`。檢查會讀取 Auth 設定，測試單憑公開金鑰必須被拒絕，並確認專用金鑰與管理名單可用。這個步驟不寄送郵件。
 5. 上一步的 `.dev.vars.live.json` 是本機機密檔，採限本人讀寫並拒絕覆寫。檔內三項值由部署環境安全注入 Workers Secrets。禁止提交、分享或放入 VITE_ 變數。正式版建置時強制連線模式，前端僅從同源 `/api/config` 讀取專案網址與可公開金鑰。預設只需授予 Worker 呼叫本應用 RPC 的金鑰，不需全專案 service_role。輪替時先新增摘要、更新 Worker、驗證後再撤回舊摘要。
 6. 執行 `npm ci`、`npm run check:live` 及 `npm run test:live-ui`。確認 Cloudflare 帳號與同名 Worker、路由、網域沒有衝突。使用經授權的連線環境驗證信件、管理員雙重驗證、行情時效及跨機播放，完成後再開放正式站。不要將正式金鑰或這份設定套用至公開示範站。
 
 ```sql
-insert into cw.platform_admins(uid)
-select u.id from auth.users u
-where u.id = '<管理員 UUID>'::uuid
-  and lower(u.email) = lower('<管理員信箱>')
-  and u.email_confirmed_at is not null
-  and not exists (select from cw.companies c where c.uid = u.id)
-returning uid;
+insert into cw.platform_admin_invites(email)
+values (lower('<管理員信箱>'))
+on conflict do nothing;
 ```
+
+已從空專案安裝的環境可能以單一初始化遷移建立前四份檔案的最終結構；該環境勿重複執行前四份 SQL。後續以實際 migration history 核對。
 
 ## 本機連線測試
 
@@ -108,7 +106,7 @@ wrangler.jsonc 使用兩個 Rate Limit binding。建立挑戰依連線 IP、認�
 
 ## 測試與上線前限制
 
-`npm test` 內含 PGlite 資料庫整合測試，套用四份 SQL 遷移並以隔離的 Auth 及行情資料驗證權限、核准、排程、同步、撤銷及金鑰輪替。測試不會存取實際 Supabase 或傳送信件。`npm run test:live-ui` 透過 Chromium 驗證連線版畫面，採用模擬 HTTP 回應。
+`npm test` 內含 PGlite 資料庫整合測試，套用五份 SQL 遷移並以隔離的 Auth 及行情資料驗證權限、核准、排程、同步、撤銷及金鑰輪替。測試不會存取實際 Supabase 或傳送信件。`npm run test:live-ui` 透過 Chromium 驗證連線版畫面，採用模擬 HTTP 回應。
 
 PGlite 使用單一資料庫連線，並未模擬多連線鎖競爭。正式開放前須以測試專案驗證並發、GoTrue 登出、MFA、來源授權、配額、流量限制與日誌。測試涵蓋單次認領、超額、換機成功與失敗、撤銷、停報與資料最小化。尚未在真實電視與手機間驗證。管理端輪詢會查 Auth 和 Postgres、回傳完整可用歷史與圖檔，規模化前須量測流量並將圖檔與歷史分離、加入分頁與版本差異同步。
 

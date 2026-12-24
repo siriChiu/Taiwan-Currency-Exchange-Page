@@ -37,6 +37,7 @@ type PendingEmail = {
   company: string
   contact: string
   signup: boolean
+  admin?: boolean
   until: number
   pair: string
 }
@@ -86,7 +87,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
     verify = step === 'code' || step === 'totp'
   const missing = live && !client
   const text = {
-    email: t('註冊商家', 'Create your account', '店舗登録'),
+    email: admin ? t('管理員驗證信箱', 'Verify admin email', '管理者メール認証') : t('註冊商家', 'Create your account', '店舗登録'),
     password: admin
       ? t('管理員登入', 'Admin sign in', '管理者ログイン')
       : t('登入商家帳號', 'Merchant sign in', '店舗ログイン'),
@@ -110,7 +111,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
     totp: t('驗證並登入', 'Verify and sign in', '認証してログイン'),
   }
   const message = {
-    email: t(
+    email: admin ? t('使用已授權的 Email。', 'Use your authorized email.', '許可されたメールアドレスを使用してください。') : t(
       '僅需三項資料。驗證信箱後再設定密碼。',
       'Verify your email before creating a password.',
       'メール認証後にパスワードを設定します。',
@@ -146,7 +147,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
         ),
   }
   useEffect(() => {
-    if (!live || !client || admin || !['/signup', '/login'].includes(location.pathname.replace(/\/$/, '')))
+    if (!live || !client || !['/signup', '/login', '/admin'].includes(location.pathname.replace(/\/$/, '')))
       return
     const form = pendingForm()
     const params = new URLSearchParams(location.search)
@@ -158,7 +159,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
       'Open the latest link in the same browser or request another email.',
       '同じブラウザで最新のメールを開くか、再送信してください。',
     )
-    if (!authCode || !form || form.signup !== signup) {
+    if (!authCode || !form || form.signup !== signup || Boolean(form.admin) !== admin) {
       warn(retry)
       return
     }
@@ -173,6 +174,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
           await auth.signOut({ scope: 'local' })
           throw Error('invalid')
         }
+        if (admin) await requireAdminAccess(auth)
         mail(form.email)
         shop(form.company)
         person(form.contact)
@@ -183,12 +185,66 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
       .catch(() => warn(retry))
       .finally(() => spin(false))
   }, [])
+  async function requireAdminAccess(auth: NonNullable<typeof client>['auth']) {
+    try {
+      const access = await api<{ allowed: boolean }>('/admin/access')
+      if (access?.allowed !== true) throw Error('forbidden')
+    } catch (e) {
+      await auth.signOut({ scope: 'local' }).catch(() => {})
+      throw e
+    }
+  }
+  async function startAdminMfa(auth: NonNullable<typeof client>['auth']) {
+    try {
+      await requireAdminAccess(auth)
+      const factors = await auth.mfa.listFactors()
+      if (factors.error) throw factors.error
+      const totp = factors.data.totp.find((f) => f.status === 'verified')
+      if (totp) {
+        enroll(null)
+        setFactor(totp.id)
+      } else {
+        // Never remove or replace a verified factor. Clear only this
+        // application's own interrupted first-time enrollment.
+        const friendlyName = 'Corewise Currency'
+        for (const factor of factors.data.all) {
+          if (
+            factor.factor_type === 'totp' &&
+            factor.status === 'unverified' &&
+            factor.friendly_name === friendlyName
+          ) {
+            const removed = await auth.mfa.unenroll({ factorId: factor.id })
+            if (removed.error) throw removed.error
+          }
+        }
+        const started = await auth.mfa.enroll({ factorType: 'totp', friendlyName, issuer: 'Corewise' })
+        if (started.error) throw started.error
+        const qr = await QRCode.toDataURL(started.data.totp.uri, { width: 320, margin: 4 })
+        enroll({ qr, key: started.data.totp.secret })
+        setFactor(started.data.id)
+      }
+    } catch (e) {
+      await auth.signOut({ scope: 'local' }).catch(() => {})
+      warn(
+        e instanceof Error && e.message === 'forbidden'
+          ? t('這個帳號沒有管理權限。', 'Administrator access required.', '管理者権限が必要です。')
+          : t(
+              '暫時無法啟動雙重驗證，請稍後重試。',
+              'Could not start two-factor verification. Please try again.',
+              '二要素認証を開始できません。もう一度お試しください。',
+            ),
+      )
+      return
+    }
+    code('')
+    advance('totp')
+  }
   async function handle(event: FormEvent, recover = false) {
     event.preventDefault()
     if (busy) return
     const addr = email.trim().toLowerCase()
     warn('')
-    if (step === 'email' && (!company.trim() || !contact.trim())) {
+    if (step === 'email' && !admin && (!company.trim() || !contact.trim())) {
       warn(
         t(
           '請輸入公司名稱及聯絡人。',
@@ -215,8 +271,8 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
         const { error } = await auth.signInWithOtp({
           email: addr,
           options: {
-            shouldCreateUser: signup,
-            emailRedirectTo: location.origin + (signup ? '/signup' : '/login'),
+            shouldCreateUser: signup || admin,
+            emailRedirectTo: location.origin + (admin ? '/admin' : signup ? '/signup' : '/login'),
           },
         })
         if (error) throw error
@@ -230,6 +286,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
             JSON.stringify({
               email: addr,
               signup,
+              admin,
               company: company.trim(),
               contact: contact.trim(),
               until: Date.now() + 3600000,
@@ -247,6 +304,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
       if (step === 'code') {
         const { error } = await auth.verifyOtp({ email: addr, token: otp, type: 'email' })
         if (error) throw error
+        if (admin) await requireAdminAccess(auth)
         forgetPending()
         code('')
         advance('new-password')
@@ -259,6 +317,10 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
         const { error } = await auth.updateUser({ password })
         if (error) throw error
         secret('')
+        if (admin) {
+          await startAdminMfa(auth)
+          return
+        }
         if (!signup) {
           if (returnPair) {
             location.replace('/pair#' + returnPair)
@@ -283,50 +345,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
           done()
           return
         }
-        try {
-          const access = await api<{ allowed: boolean }>('/admin/access')
-          if (access?.allowed !== true) throw Error('forbidden')
-          const factors = await auth.mfa.listFactors()
-          if (factors.error) throw factors.error
-          const totp = factors.data.totp.find((f) => f.status === 'verified')
-          if (totp) {
-            enroll(null)
-            setFactor(totp.id)
-          } else {
-            // Never remove or replace a verified factor. Clear only this
-            // application's own interrupted first-time enrollment.
-            const friendlyName = 'Corewise Currency'
-            for (const factor of factors.data.all) {
-              if (
-                factor.factor_type === 'totp' &&
-                factor.status === 'unverified' &&
-                factor.friendly_name === friendlyName
-              ) {
-                const removed = await auth.mfa.unenroll({ factorId: factor.id })
-                if (removed.error) throw removed.error
-              }
-            }
-            const started = await auth.mfa.enroll({ factorType: 'totp', friendlyName, issuer: 'Corewise' })
-            if (started.error) throw started.error
-            const qr = await QRCode.toDataURL(started.data.totp.uri, { width: 320, margin: 4 })
-            enroll({ qr, key: started.data.totp.secret })
-            setFactor(started.data.id)
-          }
-        } catch (e) {
-          await auth.signOut({ scope: 'local' }).catch(() => {})
-          warn(
-            e instanceof Error && e.message === 'forbidden'
-              ? t('這個帳號沒有管理權限。', 'Administrator access required.', '管理者権限が必要です。')
-              : t(
-                  '暫時無法啟動雙重驗證，請稍後重試。',
-                  'Could not start two-factor verification. Please try again.',
-                  '二要素認証を開始できません。もう一度お試しください。',
-                ),
-          )
-          return
-        }
-        code('')
-        advance('totp')
+        await startAdminMfa(auth)
       } else if (step === 'totp') {
         const { error } = await auth.mfa.challengeAndVerify({ factorId: factor, code: otp })
         if (error) throw error
@@ -410,7 +429,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
         )}
         {!missing && (
           <form onSubmit={handle} aria-busy={busy}>
-            {step === 'email' && (
+            {step === 'email' && !admin && (
               <>
                 <label>
                   {t('公司名稱', 'Company name', '会社名')}
@@ -522,6 +541,15 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
                 </>
               )}
             </button>
+            {login && live && admin && (
+              <button type="button" className="btn ghost" disabled={busy} onClick={() => {
+                warn('')
+                secret('')
+                advance('email')
+              }}>
+                {t('首次設定／忘記密碼', 'First-time setup / reset password', '初期設定・パスワード再設定')}
+              </button>
+            )}
             {login && live && !admin && (
               <button type="button" className="btn ghost" disabled={busy} onClick={(e) => handle(e, true)}>
                 {t('忘記密碼？', 'Reset password', 'パスワードを忘れた場合')}
