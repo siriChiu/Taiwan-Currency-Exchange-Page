@@ -2,10 +2,9 @@ import test from 'node:test'
 import fs from 'node:fs'
 import assert from 'node:assert/strict'
 test(
-  'Migration with isolated Auth fixture and service_role',
-  { skip: !process.env.CW_PGLITE },
+  'Approval-only access, administrator MFA, publication and pairing in isolated Postgres',
   async () => {
-    const { PGlite } = await import(process.env.CW_PGLITE!)
+    const { PGlite } = await import(process.env.CW_PGLITE || '@electric-sql/pglite')
     const pg = new PGlite()
     const id = (n: number) => '40000000-0000-4000-8000-00000000000' + n
     const user = {
@@ -40,16 +39,25 @@ test(
           '{"id":4,"look":{"bankEmblem":true,"dark":true}}',
           '[{"id":3,"look":{"bankEmblem":true}},{"id":2,"look":{}}]');`)
       await pg.exec(fs.readFileSync('supabase/migrations/202612220002_emblem.sql', 'utf8'))
+      await pg.exec("update cw.companies set approved=true, trial=now()-interval '8 days'")
       const previous = (await pg.query('select * from cw.companies')).rows[0]
       assert.equal(previous.emblem_allowed, false)
       assert.equal(previous.pub.id, 5)
       assert.deepEqual(previous.pub.look, { bankEmblem: false, dark: true })
       assert.equal(previous.history[0].look.bankEmblem, false)
       assert.equal(previous.history[1].id, 2)
+      await pg.exec(fs.readFileSync('supabase/migrations/202612240001_approval.sql', 'utf8'))
+      // The new policy changes authorization without rewriting existing company
+      // data, previous publication history, or historical trial timestamps.
+      assert.deepEqual((await pg.query('select * from cw.companies')).rows[0], previous)
       await pg.exec(`delete from auth.users where id='${id(9)}'`)
-      await pg.exec('set role authenticated')
-      await assert.rejects(pg.query("select public.cw_dispatch('me','{}','{}')"), /permission denied/)
-      await pg.exec('reset role; set role service_role')
+      for (const role of ['anon', 'authenticated']) {
+        await pg.exec(`set role ${role}`)
+        await assert.rejects(pg.query("select public.cw_dispatch('me','{}','{}')"), /permission denied/)
+        await assert.rejects(pg.query('select * from cw.companies'), /permission denied/)
+        await pg.exec('reset role')
+      }
+      await pg.exec('set role service_role')
       const call = async (a: string, p: object = {}, i: object = user) =>
         (
           await pg.query('select public.cw_dispatch($1,$2,$3) as data', [
@@ -66,23 +74,45 @@ test(
       }
       assert.equal((await call('me')).error, 'not_registered')
       const reg = { company: 'c', contact: 'a', email: user.email, pub }
-      assert.equal((await call('register', reg)).result.approved, false)
+      const pending = (await call('register', reg)).result
+      assert.equal(pending.approved, false)
+      assert.equal(pending.accessMode, 'approval')
       assert.equal((await call('register', { ...reg, company: 'b' })).result.company, 'c')
-      assert.equal((await call('trial')).error, 'not_approved')
+      assert.equal((await call('trial')).error, 'forbidden')
+      assert.equal((await call('publish', { expectedId: 1, pub })).error, 'forbidden')
+      assert.equal((await call('pair_claim', { codeHash: 'a'.repeat(64) })).error, 'forbidden')
       assert.equal((await call('review', { approved: true })).error, 'forbidden')
+      assert.equal((await call('admin_check', {}, admin)).error, 'forbidden')
       await pg.exec(
-        `reset role; insert into cw.platform_admins values ('${admin.actor}'); set role service_role`,
+        `reset role; insert into cw.platform_admins values ('${admin.actor}'), ('${user.actor}'); set role service_role`,
       )
-      assert.equal((await call('list', {}, { ...admin, mfa: false })).error, 'mfa_required')
-      assert.equal((await call('list', {}, admin)).result.length, 1)
+      // An administrator cannot double as a merchant, even with AAL2.
+      assert.equal((await call('admin_check', {}, { ...user, mfa: true })).error, 'forbidden')
+      await pg.exec(
+        `reset role; delete from cw.platform_admins where uid='${user.actor}'; set role service_role`,
+      )
+      const beforeMfa = { ...admin, mfa: false }
+      assert.equal((await call('admin_check', {}, { ...admin, sid: user.sid })).error, 'unauthorized')
+      assert.deepEqual(await call('admin_check', {}, beforeMfa), { result: { allowed: true } })
+      assert.equal((await call('list', {}, beforeMfa)).error, 'mfa_required')
       assert.equal(
-        (await call('review', { email: user.email, approved: true, limit: 1 }, admin)).result.approved,
-        true,
+        (await call('review', { email: user.email, approved: true }, beforeMfa)).error,
+        'mfa_required',
       )
+      const listed = (await call('list', {}, admin)).result
+      assert.equal(listed.length, 1)
+      assert.equal(listed[0].accessMode, 'approval')
+      assert.equal(listed[0].approved, false)
+      const reviewed = (await call('review', { email: user.email, approved: true, limit: 1 }, admin)).result
+      assert.equal(reviewed.approved, true)
+      assert.equal(reviewed.accessMode, 'approval')
       assert.equal((await call('me', {}, extra)).error, 'device_limit')
-      const trial = (await call('trial')).result
-      assert.equal(trial.plan.status, 'trial')
-      assert.equal((await call('trial')).result.plan.end, trial.plan.end)
+      const approved = (await call('me')).result
+      assert.equal(approved.accessMode, 'approval')
+      assert.equal(approved.plan.status, 'new')
+      assert.equal(approved.plan.end, 0)
+      assert.equal(approved.plan.trialStart, 0)
+      assert.equal((await call('trial')).error, 'forbidden')
       assert.equal((await call('publish', { expectedId: 1, pub })).error, 'source_unavailable')
       const batch = {
         slot: Math.floor(Date.now() / 3600000),
@@ -104,9 +134,6 @@ test(
         ).error,
         'invalid',
       )
-      const published = await call('publish', { expectedId: 2, pub })
-      assert.equal(published.result.history.length, 1)
-      assert.equal(published.result.pub.rates[0].base, '32.00')
       // A paired screen occupies a slot across restarts. A browser cannot promote
       // an ordinary authenticated session to a display by choosing its header.
       const challenge = { codeHash: 'a'.repeat(64), secretHash: 'b'.repeat(64) }
@@ -127,6 +154,11 @@ test(
       assert.equal((await claim(challenge)).error, 'expired')
       assert.equal((await call('me', {}, extra)).error, 'device_limit')
       assert.equal((await call('review', { email: user.email, limit: 1 }, admin)).error, 'device_limit')
+      // Do not show unconfirmed default rates immediately after approval.
+      assert.deepEqual((await view(challenge)).result, { status: 'stopped' })
+      const published = await call('publish', { expectedId: 2, pub })
+      assert.equal(published.result.history.length, 1)
+      assert.equal(published.result.pub.rates[0].base, '32.00')
       const ready = (await view(challenge)).result
       assert.equal(ready.status, 'ready')
       assert.deepEqual(Object.keys(ready).sort(), ['deviceId', 'pub', 'status'])
@@ -174,14 +206,24 @@ test(
       assert.notEqual(newId, ready.deviceId)
       await call('review', { email: user.email, approved: false }, admin)
       assert.deepEqual((await view(next)).result, { status: 'stopped' })
+      const paused = (await call('me')).result
+      assert.equal(paused.pub.rates[0].base, '')
+      assert.deepEqual(paused.history, [])
+      assert.equal((await call('publish', { expectedId: paused.pub.id, pub })).error, 'forbidden')
+      assert.equal((await claim(challenge, newId)).error, 'forbidden')
       await call('review', { email: user.email, approved: true }, admin)
+      assert.equal((await view(next)).result.deviceId, newId)
+      await pg.exec('reset role')
+      assert.equal((await pg.query('select trial from cw.companies')).rows[0].trial, null)
+      // Historical expiry has no bearing on an approved merchant's access.
       await pg.exec(
-        "reset role; update cw.companies set trial=now()-interval '8 days'; set role service_role",
+        "update cw.companies set trial=now()-interval '8 days'; set role service_role",
       )
-      assert.deepEqual((await view(next)).result, { status: 'stopped' })
-      assert.equal((await call('trial')).error, 'expired')
+      assert.equal((await view(next)).result.status, 'ready')
+      assert.equal((await call('publish', { expectedId: paused.pub.id, pub })).result.approved, true)
+      assert.equal((await call('trial')).error, 'forbidden')
       await pg.exec(
-        "reset role; update cw.companies set trial=now(); update cw.batches set observed=now()-interval '3 hours'; set role service_role",
+        "reset role; update cw.batches set observed=now()-interval '3 hours'; set role service_role",
       )
       assert.deepEqual((await view(next)).result, { status: 'stopped' })
       await pg.exec(

@@ -1,3 +1,4 @@
+import { fetchBankRates } from './bot'
 import { forClaim, forView, issueChallenge, limit } from './pairing'
 import { ensure, Failure, feed, object, publication, registration, review, uuid } from './validation'
 
@@ -7,7 +8,9 @@ export interface Env {
   PAIR_READS: RateLimit
   SUPABASE_URL: string
   SUPABASE_ANON_KEY: string
-  SUPABASE_SERVICE_ROLE_KEY: string
+  SUPABASE_SERVICE_ROLE_KEY?: string
+  CW_RPC_KEY?: string
+  RATES_SOURCE?: string
   RATES_URL?: string
   RATES_TOKEN?: string
   BANK_EMBLEM?: string
@@ -61,9 +64,7 @@ function endpoint(url: string | undefined) {
 function claims(token: string) {
   try {
     const raw = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
-    return object(
-      JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(raw), (c) => c.charCodeAt(0)))),
-    )
+    return object(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(raw), (c) => c.charCodeAt(0)))))
   } catch {
     throw new Failure(401, 'unauthorized')
   }
@@ -102,11 +103,17 @@ async function identify(env: Env, req: Request) {
 }
 
 async function rpc(env: Env, action: string, input: object, identity?: object) {
-  const key = env.SUPABASE_SERVICE_ROLE_KEY
+  // A scoped RPC key avoids giving this Worker project-wide data access.
+  const scoped = !!env.CW_RPC_KEY
+  const key = scoped ? env.SUPABASE_ANON_KEY : env.SUPABASE_SERVICE_ROLE_KEY
   ensure(key, 503, 'not_configured')
   const headers = new Headers({ 'content-type': 'application/json', apikey: key })
-  if (!key.startsWith('sb_secret_')) headers.set('Authorization', 'Bearer ' + key)
-  const result = await fetch(endpoint(env.SUPABASE_URL).origin + '/rest/v1/rpc/cw_dispatch', {
+  if (scoped) {
+    ensure(validClientKey(key) && /^[a-f0-9]{64}$/.test(env.CW_RPC_KEY!), 503, 'not_configured')
+    headers.set('x-cw-worker', env.CW_RPC_KEY!)
+  } else if (!key.startsWith('sb_secret_')) headers.set('Authorization', 'Bearer ' + key)
+  const name = scoped ? 'cw_worker' : 'cw_dispatch'
+  const result = await fetch(endpoint(env.SUPABASE_URL).origin + '/rest/v1/rpc/' + name, {
     method: 'POST',
     headers,
     body: JSON.stringify({
@@ -138,10 +145,36 @@ async function rpc(env: Env, action: string, input: object, identity?: object) {
   return data
 }
 
+function validClientKey(key: string) {
+  if (/^sb_publishable_[A-Za-z0-9_-]{10,}$/.test(key)) return true
+  try {
+    return key.split('.').length === 3 && claims(key).role === 'anon'
+  } catch {
+    return false
+  }
+}
+
 async function api(req: Request, env: Env) {
   const url = new URL(req.url)
   const origin = req.headers.get('origin')
   ensure(!origin || origin === url.origin, 403, 'forbidden')
+  if (url.pathname === '/api/config' && req.method === 'GET') {
+    const key = env.SUPABASE_ANON_KEY
+    const address = endpoint(env.SUPABASE_URL)
+    ensure(
+      validClientKey(key) &&
+        key !== env.SUPABASE_SERVICE_ROLE_KEY &&
+        (env.CW_RPC_KEY || env.SUPABASE_SERVICE_ROLE_KEY),
+      503,
+      'not_configured',
+    )
+    return json({ url: address.origin, key, accessMode: 'approval' })
+  }
+  if (
+    url.pathname === '/api/trial/start' ||
+    /^\/api\/(billing|subscriptions?|paypal)(\/|$)/.test(url.pathname)
+  )
+    throw new Failure(404, 'not_found')
   const body = (max = 180000) => {
     ensure(req.headers.get('content-type')?.split(';')[0].trim() === 'application/json', 415, 'invalid')
     return readJSON(req, max)
@@ -183,13 +216,24 @@ async function api(req: Request, env: Env) {
       return call('logout')
     case 'POST /api/register':
       return call('register', registration(await body(), id.email))
-    case 'POST /api/trial/start':
-      return call('trial')
+    case 'GET /api/admin/access':
+      return call('admin_check')
     case 'PUT /api/publication':
       return call('publish', publication(await body(), env.BANK_EMBLEM === 'approved'))
   }
   if (url.pathname.startsWith('/api/admin/')) {
     ensure(id.mfa, 403, 'mfa_required')
+    if (url.pathname === '/api/admin/feed') {
+      if (req.method === 'GET') return call('feed_status')
+      if (req.method === 'POST') {
+        await body(1024)
+        const status = object((await rpc(env, 'feed_status', {}, id)).result)
+        if (status.current === true) return json(status)
+        await limit(env.PAIR_REQUESTS, 'feed:' + id.actor)
+        await syncRates(env, Date.now())
+        return call('feed_status')
+      }
+    }
     if (req.method === 'GET' && url.pathname === '/api/admin/companies') return call('list')
     const match = url.pathname.match(/^\/api\/admin\/companies\/([^/]+)$/)
     if (req.method === 'PATCH' && match) {
@@ -205,6 +249,32 @@ async function api(req: Request, env: Env) {
   throw new Failure(404, 'not_found')
 }
 
+async function getRates(env: Env) {
+  if (env.RATES_SOURCE === 'bot') return feed(await fetchBankRates(Date.now()), Date.now())
+  ensure(!env.RATES_SOURCE || env.RATES_SOURCE === 'json', 503, 'not_configured')
+  const headers = new Headers({ Accept: 'application/json' })
+  if (env.RATES_TOKEN) headers.set('Authorization', 'Bearer ' + env.RATES_TOKEN)
+  const response = await fetch(endpoint(env.RATES_URL), {
+    headers,
+    redirect: 'error',
+    signal: AbortSignal.timeout(15000),
+  })
+  ensure(response.ok, 503, 'source_unavailable')
+  return feed(await readJSON(response, 32000), Date.now())
+}
+
+export async function syncRates(env: Env, time: number) {
+  const data = await getRates(env)
+  const outcome = await rpc(env, 'feed', { ...data, slot: Math.floor(time / 3600000) })
+  const result = object(outcome.result)
+  ensure(result.ok === true || result.duplicate === true, 503, 'service_error')
+  return {
+    duplicate: result.duplicate === true,
+    observedAt: data.observedAt,
+    count: Object.keys(data.rates).length,
+  }
+}
+
 export default {
   async fetch(req: Request, env: Env) {
     const { pathname } = new URL(req.url)
@@ -217,15 +287,6 @@ export default {
     }
   },
   async scheduled(event: ScheduledController, env: Env) {
-    const headers = new Headers({ Accept: 'application/json' })
-    if (env.RATES_TOKEN) headers.set('Authorization', 'Bearer ' + env.RATES_TOKEN)
-    const response = await fetch(endpoint(env.RATES_URL), {
-      headers,
-      redirect: 'error',
-      signal: AbortSignal.timeout(15000),
-    })
-    ensure(response.ok, 503, 'source_unavailable')
-    const data = feed(await readJSON(response, 32000), Date.now())
-    await rpc(env, 'feed', { ...data, slot: Math.floor(event.scheduledTime / 3600000) })
+    await syncRates(env, event.scheduledTime)
   },
 } satisfies ExportedHandler<Env>

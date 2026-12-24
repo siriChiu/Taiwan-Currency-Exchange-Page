@@ -2,9 +2,9 @@
 
 這是為銀樓、珠寶店及外幣收兌商開發的店內收購價看板。管理端設定固定扣減或百分比，店內螢幕只顯示每單位外幣可換得的新臺幣。本專案不受理兌換委託、保存顧客資料或執行交易。
 
-依 [原專案 subscribe_version 分支 958852a](https://github.com/siriChiu/Taiwan-Currency-Exchange-Page/tree/958852a005000e76f9a583ecacb725fa50684b48) 的方向與 v1.0 規格重寫。採 React、Vite、TypeScript、Cloudflare Workers、Supabase Auth 與 PostgreSQL。可在獨立測試環境建立試用商家。測試站已公開，正式收款、正式行情與正式網域尚未啟用。
+依 [原專案 subscribe_version 分支 958852a](https://github.com/siriChiu/Taiwan-Currency-Exchange-Page/tree/958852a005000e76f9a583ecacb725fa50684b48) 的方向與 v1.0 規格重寫。採 React、Vite、TypeScript、Cloudflare Workers、Supabase Auth 與 PostgreSQL。連線版採商家審核制。管理員核准後即可設定店價及配對，沒有試用期限、訂閱入口或扣款。已公開的測試站繼續使用示範資料。正式部署與驗證請依 [連線環境說明](docs/edge.md) 執行。
 
-## 快速體驗
+## 快速體驗示範版
 
 本機執行 `npm ci` 與 `npm run dev`。若需要獨立檔案，執行 `npm run offline` 後用 Chrome 或 Edge 開啟 `offline/index.html`。請使用一般瀏覽器視窗並允許本機儲存。行動裝置的檔案預覽器可能無法執行 JavaScript，請改以瀏覽器開啟開發伺服器的網址。示範中請使用虛構公司與信箱。
 
@@ -42,28 +42,30 @@ npm ci
 npm run dev
 ```
 
-開啟終端列出的本機網址。預設為示範模式。連線測試請依 [測試環境說明](docs/edge.md) 設定獨立的 Supabase 專案、金鑰與行情來源，依序套用資料庫遷移、建置前端後以 Wrangler 啟動。已有第一份遷移的環境只需補上 `202612220002_emblem.sql`。連線版的前端和 API 必須同源。請勿把 service_role、金流密鑰或來源憑證填入 VITE_ 變數。
+開啟終端列出的本機網址。預設為示範模式。連線測試請依 [測試環境說明](docs/edge.md) 設定獨立的 Supabase 專案、金鑰與行情來源，依序套用資料庫遷移、建置前端後以 Wrangler 啟動。請依檔名順序套用尚未執行的四份遷移。連線版的前端和 API 必須同源。請勿把 service_role、金流密鑰或來源憑證填入 VITE_ 變數。
 
 | 指令 | 用途 |
 |---|---|
-| npm run build | TypeScript 嚴格檢查及 Vite 建置到 dist |
+| npm run build | TypeScript 嚴格檢查與連線版建置到 dist，透過 /api/config 取得公開設定 |
 | npm run offline | 產生自含式 offline/index.html，強制採示範設定 |
 | npm test | 驗證報價、折抵、優惠碼、管理、服務邊界及 PayPal 模組 |
 | npm run check:worker | Wrangler 打包預演，沒有部署動作 |
 | npx playwright install chromium | 首次在開發機安裝測試瀏覽器 |
 | npm run test:ui | 離線操作、看板尺寸組合、模擬手機與電視配對 |
+| npm run test:live-ui | 建置連線版，以模擬服務測試註冊、登入、管理員多因素驗證與調價 |
+| npm run check:live | 連線版建置、程式測試與 Worker 封裝預演 |
 | npm run verify | 串連建置、單元測試、Worker 預演及 UI 測試 |
 
-若已有 Chromium，可指定 `PLAYWRIGHT_BROWSER` 為瀏覽器執行檔路徑。PGlite 的整合測試依 [環境說明](docs/edge.md) 設定 `CW_PGLITE`，未設定時會跳過該項。過往執行結果見 [歷次驗收紀錄](docs/verification.md)。
+若已有 Chromium，可指定 `PLAYWRIGHT_BROWSER` 為瀏覽器執行檔路徑。`npm test` 預設執行 PGlite 的整合測試。過往執行結果見 [驗收紀錄](docs/verification.md)。
 
 ## 交付界線
 
 | 功能 | 離線檔與 dev 測試站 | 連線版程式 |
 |---|---|---|
-| 註冊、審核、名額 | 模擬 | Supabase Auth、商家審核、管理員 MFA、七天免綁卡試用 |
-| 行情、調價及還原 | 示範資料、手動模擬整點更新 | 整點讀取設定的 JSON 來源，版本檢查、規則保存、逾時停報 |
+| 註冊、審核、名額 | 模擬 | Supabase Auth、商家審核、管理員 MFA、核准後可直接使用 |
+| 行情、調價及還原 | 示範資料、手動模擬整點更新 | 整點讀取臺銀現鈔買入或指定 JSON 來源，版本檢查、規則保存、逾時停報 |
 | 管理與電視 | 同瀏覽器分頁、配對示範 | 唯讀螢幕、掃碼、直接登入認領、替換及撤銷 |
-| 訂閱、優惠碼、售價及營運分析 | 互動模擬 | 正式結帳停用，連線管理頁可審核公司、調整名額及授予行徽權限 |
+| 訂閱、優惠碼、售價及營運分析 | 互動模擬 | 無訂閱或試用流程。管理頁提供審核、名額、行徽授權及行情狀態 |
 | 臺灣銀行行徽 | 可預先授權，可上傳測試圖檔 | 須有平台授權圖檔、公司權限及商家勾選。撤銷會清除現行與歷史選取狀態 |
 | PayPal | 不外連 | 另附獨立 Sandbox 轉接器與模擬測試，未掛入金流路由 |
 | 通知 | 頁內狀態 | 尚未接訂閱信件、營運告警或對帳排程 |

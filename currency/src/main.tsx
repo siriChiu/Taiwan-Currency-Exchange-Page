@@ -25,7 +25,7 @@ import './app.css'
 import { demoStore, initialCatalog } from './rates'
 import type { Store, Catalog, Context, Lang, Text, Page, BoardPatch } from './types'
 import { BoardWrites, nextBoard, type SaveState } from './board-save'
-import { Mark, Dialog, access } from './ui'
+import { Mark, Dialog, boardAccess } from './ui'
 import { Rates } from './RateManager'
 import { Appearance, Board } from './Board'
 import { Kiosk } from './Kiosk'
@@ -33,7 +33,7 @@ import { Devices, Settings } from './Devices'
 import { Billing } from './Billing'
 import { Setup } from './Setup'
 import { Admin } from './Admin'
-import { api, logout, sourceFresh, live } from './live'
+import { api, logout, sourceFresh, live, client } from './live'
 import { Auth, LiveAdmin } from './Auth'
 const paths: Record<Page, string> = {
   rates: '/app',
@@ -49,10 +49,13 @@ const paths: Record<Page, string> = {
   pair: '/pair',
 }
 const offline = location.protocol === 'file:'
-const pageNow = () =>
-  (Object.keys(paths) as Page[]).find(
-    (p) => paths[p] === (offline ? location.hash.slice(1) : location.pathname).replace(/\/$/, ''),
-  ) ?? 'display'
+const pageNow = (): Page => {
+  const target =
+    (Object.keys(paths) as Page[]).find(
+      (p) => paths[p] === (offline ? location.hash.slice(1) : location.pathname).replace(/\/$/, ''),
+    ) ?? 'display'
+  return live && target === 'billing' ? 'settings' : target
+}
 const prefix = 'cw.dev1.'
 function stored<T>(key: string, defaultValue: T): T {
   try {
@@ -104,6 +107,7 @@ function App() {
     window.scrollTo({ top: 0, behavior: 'instant' })
   }, [])
   const update = useCallback((s: Store) => {
+    boardStore.current = s
     setStore(s)
     seen(Date.now())
     ready(true)
@@ -114,6 +118,7 @@ function App() {
     const rev = ++revision.current
     try {
       const s = await api<Store>('/me')
+      if (s.accessMode !== 'approval') throw Error('service_error')
       if (rev === revision.current && !writer.current?.pending) update(s)
     } catch (e) {
       if (rev !== revision.current) return
@@ -125,7 +130,29 @@ function App() {
   }, [update])
   useEffect(() => {
     if (page !== 'admin') setAdmin(false)
+    if (live && location.pathname.replace(/\/$/, '') === paths.billing)
+      history.replaceState(null, '', paths.settings)
   }, [page])
+  useEffect(() => {
+    if (!live || !client) return
+    // Supabase broadcasts account switches across tabs. Drop queued edits and
+    // hide the old merchant's view before using a different session.
+    const { data } = client.auth.onAuthStateChange((event, session) => {
+      const switched =
+        event === 'SIGNED_IN' &&
+        boardStore.current.accessMode === 'approval' &&
+        session?.user.email?.toLowerCase() !== boardStore.current.email.toLowerCase()
+      if (event !== 'SIGNED_OUT' && !switched) return
+      revision.current++
+      writer.current?.cancel()
+      setSync('idle')
+      ready(false)
+      seen(0)
+      setAdmin(false)
+      setError('unauthorized')
+    })
+    return () => data.subscription.unsubscribe()
+  }, [])
   useEffect(() => {
     document.documentElement.lang = lang === 'zh' ? 'zh-Hant' : lang
     write('lang', lang)
@@ -155,8 +182,12 @@ function App() {
       clearInterval(id)
     }
   }, [])
+  // Pause refresh while entering a verification code. A new auth session can
+  // already exist before the user has completed password setup.
+  const needsCredentials =
+    live && !loaded && ['unauthorized', 'not_configured', 'not_registered'].includes(error)
   useEffect(() => {
-    if (!live || ['admin', 'register', 'login'].includes(page)) return
+    if (!live || needsCredentials || ['admin', 'register', 'login'].includes(page)) return
     if (!connected) {
       ready(false)
       setError('')
@@ -183,7 +214,7 @@ function App() {
       clearTimeout(id)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [page, load])
+  }, [page, load, needsCredentials])
   const save = (patch: Partial<Store>) => {
     if (live) {
       if (patch.pub) changeBoard({ look: patch.pub.look, rates: patch.pub.rates })
@@ -207,9 +238,13 @@ function App() {
   const changeBoard = useCallback(
     (patch: BoardPatch) => {
       const current = boardStore.current
-      if (!access(current.plan.end, current.plan.status, current.approved) || !fresh) {
+      if (!boardAccess(current, !live) || !fresh) {
         setSync('failed')
-        notify(t('請檢查方案或行情', 'Check plan or feed', '契約とレートを確認してください'))
+        notify(
+          live
+            ? t('請確認審核狀態及行情', 'Check approval and feed', '承認状況とレートをご確認ください')
+            : t('請檢查方案或行情', 'Check plan or feed', '契約とレートを確認してください'),
+        )
         return
       }
       const pub = nextBoard(current, patch)
@@ -223,7 +258,7 @@ function App() {
           base.pub.id !== current.pub.id ||
           base.email !== current.email ||
           base.emblemAllowed !== current.emblemAllowed ||
-          !access(base.plan.end, base.plan.status, base.approved)
+          !boardAccess(base, true)
         ) {
           setStore(base)
           boardStore.current = base
@@ -250,11 +285,19 @@ function App() {
       }
       if (!writer.current)
         writer.current = new BoardWrites(
-          (data, expectedId) => api<Store>('/publication', 'PUT', { pub: data, expectedId }),
+          async (data, expectedId) => {
+            const result = await api<Store>('/publication', 'PUT', { pub: data, expectedId })
+            if (!boardAccess(result, false) || !result.history.length) throw Error('not_saved')
+            return result
+          },
           (result, remaining) => {
             revision.current++
             const next = remaining ? { ...result, pub: { ...remaining, id: result.pub.id } } : result
-            boardStore.current = next
+            if (!boardStore.current.history.length) {
+              try {
+                sessionStorage.removeItem('cw.setup.v1.live.' + result.email)
+              } catch {}
+            }
             update(next)
             if (!remaining) saved()
           },
@@ -324,10 +367,7 @@ function App() {
     page === 'login' ||
     page === 'register' ||
     (!live && !loggedIn && !showAdmin) ||
-    (live &&
-      (showAdmin
-        ? !asAdmin
-        : !loaded && ['unauthorized', 'not_configured', 'not_registered'].includes(error)))
+    (live && (showAdmin ? !asAdmin : needsCredentials))
   if (auth)
     return (
       <Auth
@@ -350,7 +390,6 @@ function App() {
           login(true)
           setError('')
           if (page === 'login' || page === 'register') go(page === 'register' ? 'setup' : 'display')
-          else if (live) void load()
         }}
         onDemoRegister={(company, contact, email) => {
           const d = demoStore()
@@ -392,15 +431,74 @@ function App() {
         )}
       </div>
     )
+  if (live && !boardAccess(store, false))
+    return (
+      <main className="cw-auth">
+        <section className="panel au-card">
+          <Mark size={44} />
+          <div className="au-heading" role="status">
+            <h1>{t('等待審核', 'Pending approval', '承認待ち')}</h1>
+            <b>{store.company}</b>
+            <p>
+              {t(
+                '通過後會自動開啟看板設定。',
+                'Your board opens automatically after approval.',
+                '承認後に自動で設定画面が開きます。',
+              )}
+            </p>
+          </div>
+          <button className="btn primary" onClick={() => void load()}>
+            <RefreshCw size={18} />
+            {t('查看進度', 'Check status', '状況を確認')}
+          </button>
+          <button className="btn ghost" onClick={signOut}>
+            {t('登出', 'Sign out', 'ログアウト')}
+          </button>
+        </section>
+      </main>
+    )
+  const boardPage = ['display', 'rates', 'setup', 'appearance'].includes(page)
+  const firstSetup = live && fresh && !store.history.length && boardPage
+  if (firstSetup)
+    return (
+      <main className="live-first">
+        <header>
+          <div className="brand">
+            <Mark />
+            <div>
+              <b>Corewise</b>
+              <small>Currency</small>
+            </div>
+          </div>
+          <button className="btn" onClick={() => go('devices')}>
+            <MonitorSmartphone size={18} />
+            {t('裝置', 'Devices', '端末')}
+          </button>
+          <button className="btn ghost" onClick={signOut}>
+            {t('登出', 'Sign out', 'ログアウト')}
+          </button>
+        </header>
+        {sync === 'failed' && (
+          <div className="warning" role="alert">
+            {t(
+              '未儲存，請再確認價格。',
+              'Not saved. Check rates and try again.',
+              '未保存です。レートをご確認ください。',
+            )}
+          </div>
+        )}
+        {sync === 'saving' ? (
+          <p role="status">{t('儲存中', 'Saving', '保存中')}</p>
+        ) : (
+          <Setup key={store.email} {...ctx} />
+        )}
+      </main>
+    )
   if (page === 'display')
     return (
       <Playback
         c={ctx}
-        available={
-          access(store.plan.end, store.plan.status, store.approved, now) &&
-          fresh &&
-          (!live || store.history.length > 0)
-        }
+        available={boardAccess(store, !live, now) && fresh && (!live || store.history.length > 0)}
       />
     )
   const links = [
@@ -414,7 +512,7 @@ function App() {
   ] as const
   const nav = (phone = false) =>
     links
-      .filter((_, i) => (phone ? [0, 1, 4].includes(i) : i !== 6))
+      .filter(([key], i) => (!live || key !== 'billing') && (phone ? [0, 1, 4].includes(i) : i !== 6))
       .map(([key, Icon, title, short], i) => (
         <div className="nav-wrap" key={key}>
           {!phone && (i === 0 || i === 3 || i === 6) && (
@@ -447,16 +545,18 @@ function App() {
           </button>
         </div>
       ))
-  const days = Math.max(0, Math.ceil((store.plan.end - now) / 86400000))
-  const trial = ['trial', 'scheduled'].includes(store.plan.status)
+  const days = live ? 0 : Math.max(0, Math.ceil((store.plan.end - now) / 86400000))
+  const trial = !live && ['trial', 'scheduled'].includes(store.plan.status)
   const active = days > 0 && store.approved
-  const badge = active
-    ? trial
-      ? t('免費試用中', 'Free trial', '無料体験中')
-      : t('已訂閱', 'Subscribed', '契約中')
-    : !store.approved
-      ? t('等待審核', 'Pending', '審査中')
-      : t('查看方案', 'View plans', 'プラン')
+  const badge = live
+    ? t('已核准', 'Approved', '承認済み')
+    : active
+      ? trial
+        ? t('免費試用中', 'Free trial', '無料体験中')
+        : t('已訂閱', 'Subscribed', '契約中')
+      : !store.approved
+        ? t('等待審核', 'Pending', '審査中')
+        : t('查看方案', 'View plans', 'プラン')
   const toast = message && (
     <div className="toast" role="status">
       <CheckCircle2 size={18} />
@@ -497,23 +597,25 @@ function App() {
         </button>
         <nav className="side-nav">{nav()}</nav>
         <div className="bottom-side">
-          <button className="try-summary" onClick={() => go('billing')}>
-            <span>
-              <Timer size={16} />
-              <b>{badge}</b>
-              <ChevronRight size={14} />
-            </span>
-            {active && (
-              <>
-                {trial && (
-                  <div className="progress">
-                    <i style={{ width: Math.min(100, (days / 7) * 100) + '%' }} />
-                  </div>
-                )}
-                <span>{t('剩餘 ' + days + ' 天', days + ' days left', '残り ' + days + ' 日')}</span>
-              </>
-            )}
-          </button>
+          {!live && (
+            <button className="try-summary" onClick={() => go('billing')}>
+              <span>
+                <Timer size={16} />
+                <b>{badge}</b>
+                <ChevronRight size={14} />
+              </span>
+              {active && (
+                <>
+                  {trial && (
+                    <div className="progress">
+                      <i style={{ width: Math.min(100, (days / 7) * 100) + '%' }} />
+                    </div>
+                  )}
+                  <span>{t('剩餘 ' + days + ' 天', days + ' days left', '残り ' + days + ' 日')}</span>
+                </>
+              )}
+            </button>
+          )}
           <button className="account-link" onClick={() => go('settings')}>
             <div className="avatar">{store.company.charAt(0)}</div>
             <span>
@@ -581,22 +683,25 @@ function App() {
             {t('等待審核', 'Pending approval.', '審査の完了をお待ちください。')}
           </div>
         )}
-        {page === 'rates' ? (
+        {live && boardPage && !fresh ? (
+          <div className="warning" role="status">
+            {t(
+              '暫無臺銀行情，恢復後即可調整。',
+              'Bank rates unavailable. Editing will resume automatically.',
+              '現在レートが取得できません。再開までお待ちください。',
+            )}
+            <button className="btn" onClick={() => void load()}>
+              {t('重試', 'Retry', '再試行')}
+            </button>
+          </div>
+        ) : page === 'rates' ? (
           <Rates {...ctx} fresh={fresh} />
         ) : page === 'appearance' ? (
           <Appearance {...ctx} />
         ) : page === 'setup' ? (
           <Setup {...ctx} />
-        ) : page === 'billing' ? (
-          <Billing
-            {...ctx}
-            onTrial={async () => {
-              const s = await api<Store>('/trial/start', 'POST')
-              revision.current++
-              update(s)
-              await load()
-            }}
-          />
+        ) : !live && page === 'billing' ? (
+          <Billing {...ctx} />
         ) : page === 'admin' ? (
           <Admin {...ctx} />
         ) : page === 'settings' ? (
@@ -617,9 +722,11 @@ function App() {
               ? t('目前無行情異常通知。', 'No alerts.', '通知はありません。')
               : t('來源無法核實，已暫停。', 'Feed unavailable.', '情報取得停止中')}
           </p>
-          <button className="btn full" onClick={() => go('billing')}>
-            {t('管理訂閱', 'Manage subscription', '契約管理')}
-          </button>
+          {!live && (
+            <button className="btn full" onClick={() => go('billing')}>
+              {t('管理訂閱', 'Manage subscription', '契約管理')}
+            </button>
+          )}
         </Dialog>
       )}
       {toast}

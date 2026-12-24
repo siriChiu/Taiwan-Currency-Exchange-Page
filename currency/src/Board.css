@@ -552,3 +552,12 @@ html:has(.playback > .cw-board[data-background='none']) :is(body, #root, .playba
   vertical-align: middle;
   margin-right: 0.4em;
 }
+
+.cw-board .cw-credit {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  color: var(--sub);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}

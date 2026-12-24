@@ -7,11 +7,45 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api", "/api/*"],
+    "run_worker_first": [
+      "/api",
+      "/api/*"
+    ]
   },
   "ratelimits": [
-    { "name": "PAIR_REQUESTS", "namespace_id": "28101", "simple": { "limit": 12, "period": 60 } },
-    { "name": "PAIR_READS", "namespace_id": "28102", "simple": { "limit": 3600, "period": 60 } },
+    {
+      "name": "PAIR_REQUESTS",
+      "namespace_id": "28101",
+      "simple": {
+        "limit": 12,
+        "period": 60
+      }
+    },
+    {
+      "name": "PAIR_READS",
+      "namespace_id": "28102",
+      "simple": {
+        "limit": 3600,
+        "period": 60
+      }
+    }
   ],
-  "triggers": { "crons": ["0 * * * *"] },
+  "triggers": {
+    "crons": [
+      "0 * * * *"
+    ]
+  },
+  "workers_dev": false,
+  "preview_urls": false,
+  "keep_vars": true,
+  "routes": [
+    {
+      "pattern": "currency.corewise.me",
+      "custom_domain": true
+    }
+  ],
+  "vars": {
+    "RATES_SOURCE": "bot",
+    "BANK_EMBLEM": "disabled"
+  }
 }

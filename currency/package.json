@@ -5,17 +5,19 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "tsc --noEmit && node scripts/live-build.mjs",
     "preview": "vite preview",
-    "test": "node --import tsx --test tests/*.test.ts",
+    "test": "node --import tsx --test --test-concurrency=1 tests/*.test.ts",
     "worker:dev": "wrangler dev",
     "check:worker": "wrangler deploy --dry-run",
     "offline": "vite build --mode offline",
     "test:ui": "npm run offline && node tests/app-browser.mjs && node tests/board-browser.mjs && node tests/kiosk-browser.mjs",
-    "verify": "npm run build && npm test && npm run check:worker && npm run test:ui",
+    "verify": "npm run check:live && npm run test:ui && node tests/live-browser.mjs",
     "build:dev": "tsc --noEmit && npm run offline && node scripts/dev-worker.mjs",
     "check:dev": "node scripts/check-dev-target.mjs && npm run build:dev && wrangler deploy --dry-run --config wrangler.dev.jsonc",
-    "deploy:dev": "node scripts/check-dev-target.mjs && npm run build:dev && wrangler deploy --config wrangler.dev.jsonc"
+    "deploy:dev": "node scripts/check-dev-target.mjs && npm run build:dev && wrangler deploy --config wrangler.dev.jsonc",
+    "check:live": "npm run build && npm test && npm run check:worker",
+    "test:live-ui": "npm run build && node tests/live-browser.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.55.0",
@@ -27,6 +29,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20250901.0",
+    "@electric-sql/pglite": "0.6.4",
     "@playwright/test": "^1.55.0",
     "@types/node": "^22.15.0",
     "@types/qrcode": "^1.5.5",

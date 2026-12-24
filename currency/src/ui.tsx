@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode, type PointerEvent } from 'react'
 import { X } from 'lucide-react'
+import type { Store } from './types'
 export function Mark({ size = 34 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 40 40" aria-hidden="true">
@@ -148,4 +149,10 @@ export function dateTime(ts: number, short = false) {
 }
 export function access(end: number, status: string, approved: boolean, now = Date.now()) {
   return approved && status !== 'new' && status !== 'expired' && end > now
+}
+
+export function boardAccess(store: Store, demo: boolean, now = Date.now()) {
+  return demo
+    ? access(store.plan.end, store.plan.status, store.approved, now)
+    : store.accessMode === 'approval' && store.approved === true
 }

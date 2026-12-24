@@ -1,0 +1,106 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import fs from 'node:fs'
+import worker, { type Env } from '../worker/index.ts'
+
+const publicKey = 'sb_publishable_1234567890abcdef'
+const env = {
+  SUPABASE_URL: 'https://test.supabase.co',
+  SUPABASE_ANON_KEY: publicKey,
+  CW_RPC_KEY: 'c'.repeat(64),
+} as Env
+const request = (path: string, opts: RequestInit = {}) =>
+  new Request('https://example.test/api/' + path, opts)
+
+test('Live bootstrap never serializes privileged keys and cannot start billing', async () => {
+  const cfg = (e: Env) => worker.fetch(request('config'), e)
+  const ok = await cfg(env)
+  assert.equal(ok.headers.get('Cache-Control'), 'private, no-store')
+  assert.deepEqual(await ok.json(), { url: env.SUPABASE_URL, key: publicKey, accessMode: 'approval' })
+  for (const secret of ['sb_secret_secretsecret', 'abc.' + btoa('{"role":"service_role"}') + '.sig', '']) {
+    const failed = await cfg({ ...env, SUPABASE_ANON_KEY: secret })
+    assert.equal(failed.status, 503)
+    assert.deepEqual(await failed.json(), { error: 'not_configured' })
+  }
+  assert.equal((await cfg({ ...env, CW_RPC_KEY: undefined })).status, 503)
+  for (const path of ['trial/start', 'billing', 'subscriptions', 'paypal/order']) {
+    assert.equal((await worker.fetch(request(path, { method: 'POST' }), env)).status, 404)
+  }
+})
+
+test('AAL1 can check allowlist only. Worker constructs a new independent RPC request', async (t) => {
+  const actor = crypto.randomUUID(),
+    device = crypto.randomUUID(),
+    sid = crypto.randomUUID()
+  const claims = Buffer.from(
+    JSON.stringify({ sub: actor, session_id: sid, aal: 'aal1', role: 'authenticated' }),
+  ).toString('base64url')
+  const req = (path: string) =>
+    request(path, {
+      headers: {
+        Authorization: 'Bearer header.' + claims + '.sig',
+        'X-Device-Id': device,
+        'x-cw-worker': 'injected',
+      },
+    })
+  let calls = 0
+  t.mock.method(globalThis, 'fetch', async (url: string, opts: RequestInit) => {
+    const h = new Headers(opts.headers)
+    assert.equal(h.get('apikey'), publicKey)
+    if (url.endsWith('/auth/v1/user')) {
+      assert.equal(h.get('x-cw-worker'), null)
+      return Response.json({ id: actor, email: 'admin@example.test', email_confirmed_at: '2026-01-01' })
+    }
+    assert.equal(url, env.SUPABASE_URL + '/rest/v1/rpc/cw_worker')
+    assert.equal(h.get('x-cw-worker'), env.CW_RPC_KEY)
+    assert.equal(h.get('authorization'), null)
+    const body = JSON.parse(String(opts.body))
+    assert.equal(body.action, 'admin_check')
+    assert.equal(body.identity.mfa, false)
+    calls++
+    return Response.json({ result: { allowed: true } })
+  })
+  assert.deepEqual(await (await worker.fetch(req('admin/access'), env)).json(), { allowed: true })
+  assert.equal((await worker.fetch(req('admin/companies'), env)).status, 403)
+  assert.equal(calls, 1)
+})
+
+test(
+  'The public key alone cannot reach private RPCs, including after rotation',
+  async () => {
+    const { PGlite } = await import(process.env.CW_PGLITE || '@electric-sql/pglite')
+    const pg = new PGlite()
+    try {
+      await pg.exec(`create role anon; create role authenticated; create role service_role;
+      create schema auth;create table auth.users(id uuid primary key,email text,email_confirmed_at timestamptz);
+      create table auth.sessions(id uuid primary key,user_id uuid);`)
+      for (const file of fs
+        .readdirSync('supabase/migrations')
+        .filter((f) => f.endsWith('.sql'))
+        .sort())
+        await pg.exec(fs.readFileSync('supabase/migrations/' + file, 'utf8'))
+      await pg.query("insert into cw.worker_keys(digest) values (sha256(convert_to($1,'UTF8')))", [
+        env.CW_RPC_KEY,
+      ])
+      await pg.exec('set role anon')
+      const set = (key: string) =>
+        pg.query("select set_config('request.headers',$1,false)", [JSON.stringify({ 'x-cw-worker': key })])
+      const call = async (action = 'ready') =>
+        (await pg.query("select public.cw_worker($1,'{}','{}') as reply", [action])).rows[0].reply
+      await assert.rejects(pg.query('select * from cw.worker_keys'), /permission denied/)
+      await assert.rejects(pg.query("select public.cw_dispatch('me','{}','{}')"), /permission denied/)
+      assert.equal((await call()).error, 'unauthorized')
+      await set('d'.repeat(64))
+      assert.equal((await call('feed')).error, 'unauthorized')
+      await set(env.CW_RPC_KEY!)
+      assert.deepEqual((await call()).result, { accessMode: 'approval', fresh: false, admin: false })
+      assert.equal((await call('me')).error, 'unauthorized')
+      await pg.exec('reset role;delete from cw.worker_keys;set role anon')
+      assert.equal((await call()).error, 'unauthorized')
+      await pg.exec('set role authenticated')
+      await assert.rejects(call(), /permission denied/)
+    } finally {
+      await pg.close()
+    }
+  },
+)

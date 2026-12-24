@@ -12,9 +12,11 @@ import {
   Search,
   ShieldCheck,
 } from 'lucide-react'
+import QRCode from 'qrcode'
 import type { Page, Store, Text } from './types'
 import { Mark } from './ui'
 import { api, client, live, logout } from './live'
+import { FeedStatus } from './FeedStatus'
 import './Auth.css'
 
 type AuthProps = {
@@ -26,6 +28,40 @@ type AuthProps = {
   onDemoRegister?: (company: string, contact: string, email: string) => void
 }
 type Step = 'email' | 'password' | 'code' | 'new-password' | 'register' | 'totp'
+
+// The verification link can open a second tab. Save form data only while
+// waiting for the same browser to complete the PKCE exchange.
+const pendingKey = 'cw.live.pending-email'
+type PendingEmail = {
+  email: string
+  company: string
+  contact: string
+  signup: boolean
+  until: number
+  pair: string
+}
+function pendingForm(): PendingEmail | null {
+  try {
+    const entry = JSON.parse(localStorage.getItem(pendingKey) || 'null')
+    if (
+      entry &&
+      typeof entry.until === 'number' &&
+      entry.until > Date.now() &&
+      typeof entry.email === 'string' &&
+      typeof entry.company === 'string' &&
+      typeof entry.contact === 'string' &&
+      typeof entry.signup === 'boolean'
+    )
+      return entry
+    localStorage.removeItem(pendingKey)
+  } catch {}
+  return null
+}
+function forgetPending() {
+  try {
+    localStorage.removeItem(pendingKey)
+  } catch {}
+}
 
 export function Auth(props: AuthProps) {
   return <Credentials key={props.admin ? 'admin' : props.register ? 'register' : 'login'} {...props} />
@@ -43,6 +79,8 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
     [factor, setFactor] = useState('')
   const [error, warn] = useState(''),
     [busy, spin] = useState(false)
+  const [enrollment, enroll] = useState<{ qr: string; key: string } | null>(null)
+  const [returnPair, restorePair] = useState('')
   const login = step === 'password',
     setPass = step === 'new-password',
     verify = step === 'code' || step === 'totp'
@@ -59,7 +97,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
   }
   const action = {
     email: live
-      ? t('寄送驗證碼', 'Send code', '認証コードを送信')
+      ? t('寄送驗證信', 'Send verification email', '認証メールを送信')
       : t('建立示範商家', 'Create demo account', 'デモ店舗を作成'),
     password: live
       ? t('登入', 'Sign in', 'ログイン')
@@ -79,15 +117,11 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
     ),
     password: admin
       ? t('限已授權的管理員使用。', 'Authorized administrators only.', '管理者専用です。')
-      : t(
-          '管理收購價、看板與訂閱。',
-          'Manage your rates, displays and plan.',
-          '買取レート、画面、契約を管理します。',
-        ),
+      : t('管理收購價與店內螢幕。', 'Manage your rates and displays.', '買取レートと画面を管理します。'),
     code: t(
-      '請輸入寄到下列信箱的驗證碼。',
-      'Enter the code sent to this email.',
-      'メールに届いた認証コードを入力してください。',
+      '用同一瀏覽器開啟信中連結，或輸入驗證碼。',
+      'Open the email link in this browser or enter the code.',
+      '同じブラウザでメールのリンクを開くか、認証コードを入力してください。',
     ),
     'new-password': t(
       '請使用至少 8 個字元。',
@@ -99,12 +133,56 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
       'Your password was saved. Retry submitting company details.',
       'パスワードは保存されました。店舗情報を再送信してください。',
     ),
-    totp: t(
-      '輸入驗證器上的 6 位數驗證碼。',
-      'Enter the 6-digit code from your authenticator.',
-      '認証アプリの 6 桁のコードを入力してください。',
-    ),
+    totp: enrollment
+      ? t(
+          '用驗證器掃描，再輸入 6 位數驗證碼。',
+          'Scan with your authenticator and enter its 6-digit code.',
+          '認証アプリで読み取り、6 桁のコードを入力してください。',
+        )
+      : t(
+          '輸入驗證器上的 6 位數驗證碼。',
+          'Enter the 6-digit code from your authenticator.',
+          '認証アプリの 6 桁のコードを入力してください。',
+        ),
   }
+  useEffect(() => {
+    if (!live || !client || admin || !['/signup', '/login'].includes(location.pathname.replace(/\/$/, '')))
+      return
+    const form = pendingForm()
+    const params = new URLSearchParams(location.search)
+    const authCode = params.get('code')
+    if (!authCode && !params.has('error') && !location.hash.startsWith('#error=')) return
+    history.replaceState(null, '', location.pathname)
+    const retry = t(
+      '請用原瀏覽器開啟最新的驗證信，或重新寄送。',
+      'Open the latest link in the same browser or request another email.',
+      '同じブラウザで最新のメールを開くか、再送信してください。',
+    )
+    if (!authCode || !form || form.signup !== signup) {
+      warn(retry)
+      return
+    }
+    const flowId = params.get('sb_flow_id')
+    const auth = client.auth
+    spin(true)
+    void auth
+      .exchangeCodeForSession(authCode, flowId ? { flowId } : undefined)
+      .then(async ({ data, error }) => {
+        if (error) throw error
+        if (!data.user.email || data.user.email.toLowerCase() !== form.email) {
+          await auth.signOut({ scope: 'local' })
+          throw Error('invalid')
+        }
+        mail(form.email)
+        shop(form.company)
+        person(form.contact)
+        if (!signup && /^[A-Z0-9]{12}$/.test(form.pair)) restorePair(form.pair)
+        forgetPending()
+        advance('new-password')
+      })
+      .catch(() => warn(retry))
+      .finally(() => spin(false))
+  }, [])
   async function handle(event: FormEvent, recover = false) {
     event.preventDefault()
     if (busy) return
@@ -136,9 +214,29 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
         }
         const { error } = await auth.signInWithOtp({
           email: addr,
-          options: { shouldCreateUser: signup },
+          options: {
+            shouldCreateUser: signup,
+            emailRedirectTo: location.origin + (signup ? '/signup' : '/login'),
+          },
         })
         if (error) throw error
+        const pair =
+          location.pathname === '/pair' && /^#[A-Z0-9]{12}$/.test(location.hash)
+            ? location.hash.slice(1)
+            : ''
+        try {
+          localStorage.setItem(
+            pendingKey,
+            JSON.stringify({
+              email: addr,
+              signup,
+              company: company.trim(),
+              contact: contact.trim(),
+              until: Date.now() + 3600000,
+              pair,
+            } satisfies PendingEmail),
+          )
+        } catch {}
         mail(addr)
         code('')
         secret('')
@@ -149,15 +247,23 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
       if (step === 'code') {
         const { error } = await auth.verifyOtp({ email: addr, token: otp, type: 'email' })
         if (error) throw error
+        forgetPending()
         code('')
         advance('new-password')
         return
       }
       if (setPass) {
+        const current = await auth.getSession()
+        if (current.error || current.data.session?.user.email?.toLowerCase() !== addr)
+          throw Error('unauthorized')
         const { error } = await auth.updateUser({ password })
         if (error) throw error
         secret('')
         if (!signup) {
+          if (returnPair) {
+            location.replace('/pair#' + returnPair)
+            return
+          }
           done()
           return
         }
@@ -177,26 +283,55 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
           done()
           return
         }
-        const factors = await auth.mfa.listFactors()
-        const totp = factors.data?.totp.find((f) => f.status === 'verified')
-        if (!totp) {
-          await auth.signOut({ scope: 'local' })
+        try {
+          const access = await api<{ allowed: boolean }>('/admin/access')
+          if (access?.allowed !== true) throw Error('forbidden')
+          const factors = await auth.mfa.listFactors()
+          if (factors.error) throw factors.error
+          const totp = factors.data.totp.find((f) => f.status === 'verified')
+          if (totp) {
+            enroll(null)
+            setFactor(totp.id)
+          } else {
+            // Never remove or replace a verified factor. Clear only this
+            // application's own interrupted first-time enrollment.
+            const friendlyName = 'Corewise Currency'
+            for (const factor of factors.data.all) {
+              if (
+                factor.factor_type === 'totp' &&
+                factor.status === 'unverified' &&
+                factor.friendly_name === friendlyName
+              ) {
+                const removed = await auth.mfa.unenroll({ factorId: factor.id })
+                if (removed.error) throw removed.error
+              }
+            }
+            const started = await auth.mfa.enroll({ factorType: 'totp', friendlyName, issuer: 'Corewise' })
+            if (started.error) throw started.error
+            const qr = await QRCode.toDataURL(started.data.totp.uri, { width: 320, margin: 4 })
+            enroll({ qr, key: started.data.totp.secret })
+            setFactor(started.data.id)
+          }
+        } catch (e) {
+          await auth.signOut({ scope: 'local' }).catch(() => {})
           warn(
-            t(
-              '此管理員尚未啟用驗證器，請聯絡平台管理員。',
-              'An enrolled authenticator is required. Contact your operator.',
-              '認証アプリの登録が必要です。管理者にご連絡ください。',
-            ),
+            e instanceof Error && e.message === 'forbidden'
+              ? t('這個帳號沒有管理權限。', 'Administrator access required.', '管理者権限が必要です。')
+              : t(
+                  '暫時無法啟動雙重驗證，請稍後重試。',
+                  'Could not start two-factor verification. Please try again.',
+                  '二要素認証を開始できません。もう一度お試しください。',
+                ),
           )
           return
         }
-        setFactor(totp.id)
         code('')
         advance('totp')
       } else if (step === 'totp') {
         const { error } = await auth.mfa.challengeAndVerify({ factorId: factor, code: otp })
         if (error) throw error
         code('')
+        enroll(null)
         done()
       }
     } catch (ex) {
@@ -249,7 +384,9 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
         </div>
         <div key={step} className="au-heading">
           {verify && (step === 'totp' ? <ShieldCheck size={26} /> : <MailCheck size={26} />)}
-          <h1>{text[step]}</h1>
+          <h1>
+            {enrollment ? t('設定驗證器', 'Set up your authenticator', '認証アプリを設定') : text[step]}
+          </h1>
           <p>
             {!live
               ? t(
@@ -340,6 +477,20 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
                 </button>
               </div>
             )}
+            {step === 'totp' && enrollment && (
+              <div className="au-enroll">
+                <img
+                  src={enrollment.qr}
+                  alt={t('驗證器配對碼', 'Authenticator QR code', '認証アプリの QR コード')}
+                />
+                <details>
+                  <summary>
+                    {t('手動輸入設定金鑰', 'Enter setup key manually', '設定キーを手動で入力')}
+                  </summary>
+                  <code>{enrollment.key}</code>
+                </details>
+              </div>
+            )}
             {verify && (
               <label>
                 {t('驗證碼', 'Verification code', '認証コード')}
@@ -372,12 +523,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
               )}
             </button>
             {login && live && !admin && (
-              <button
-                type="button"
-                className="btn ghost"
-                disabled={busy}
-                onClick={(e) => handle(e, true)}
-              >
+              <button type="button" className="btn ghost" disabled={busy} onClick={(e) => handle(e, true)}>
                 {t('忘記密碼？', 'Reset password', 'パスワードを忘れた場合')}
               </button>
             )}
@@ -387,7 +533,10 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
                 className="btn ghost"
                 disabled={busy}
                 onClick={() => {
-                  if (step === 'totp') void logout().catch(() => {})
+                  if (step === 'totp') {
+                    enroll(null)
+                    void logout().catch(() => {})
+                  } else forgetPending()
                   warn('')
                   code('')
                   advance(signup ? 'email' : 'password')
@@ -399,17 +548,13 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
           </form>
         )}
         {!admin && (step === 'email' || login) && (
-          <button
-            className="btn ghost"
-            disabled={busy}
-            onClick={() => go(register ? 'login' : 'register')}
-          >
+          <button className="btn ghost" disabled={busy} onClick={() => go(register ? 'login' : 'register')}>
             {signup
               ? t('已有帳號？登入', 'Sign in instead', 'ログインはこちら')
               : t('註冊新商家', 'Register your company', '店舗を登録')}
           </button>
         )}
-        {admin && (
+        {admin && !verify && (
           <button className="btn ghost" disabled={busy} onClick={() => go('login')}>
             {t('商家登入', 'Merchant sign in', '店舗ログイン')}
           </button>
@@ -442,6 +587,7 @@ export function LiveAdmin({ t, go }: AdminProps) {
       fail('需要平台管理員與有效的雙重驗證。請重新登入。')
     } else if (code === 'not_configured') fail('請檢查 Supabase 連線設定')
     else if (code === 'conflict') fail('資料已更新，請重新整理後再試。')
+    else if (code === 'device_limit') fail('請先解除部分螢幕綁定，至少需保留一個管理名額。')
     else if (code === 'invalid') fail('請核對公司與裝置上限。')
     else fail('暫時無法連線，請檢查網路與後端服務。')
   }
@@ -478,15 +624,11 @@ export function LiveAdmin({ t, go }: AdminProps) {
     fail('')
     show('')
     try {
-      const updated = await api<Store>(
-        '/admin/companies/' + encodeURIComponent(selected.email),
-        'PATCH',
-        {
-          ...(enabled !== selected.approved ? { approved: enabled } : {}),
-          ...(limit !== selected.limit ? { limit } : {}),
-          ...(emblemAllowed !== !!selected.emblemAllowed ? { emblemAllowed } : {}),
-        },
-      )
+      const updated = await api<Store>('/admin/companies/' + encodeURIComponent(selected.email), 'PATCH', {
+        ...(enabled !== selected.approved ? { approved: enabled } : {}),
+        ...(limit !== selected.limit ? { limit } : {}),
+        ...(emblemAllowed !== !!selected.emblemAllowed ? { emblemAllowed } : {}),
+      })
       setList((rows) => rows.map((old) => (old.email === selected.email ? updated : old)))
       show('已更新 ' + updated.company + ' 的商家設定。')
       pick(null)
@@ -496,7 +638,7 @@ export function LiveAdmin({ t, go }: AdminProps) {
       pending(false)
     }
   }
-  const invalidCap = !!selected && limit < selected.devices.length && enabled
+  const invalidCap = !!selected && limit <= selected.devices.filter((d) => d.type === 'display').length
   return (
     <section className="cw-liveadmin">
       <div className="page-heading">
@@ -527,6 +669,7 @@ export function LiveAdmin({ t, go }: AdminProps) {
           </button>
         </div>
       </div>
+      {!busy && !authDenied && !error && <FeedStatus />}
       {authDenied && (
         <button className="btn" onClick={() => go('login')}>
           返回登入
@@ -610,11 +753,7 @@ export function LiveAdmin({ t, go }: AdminProps) {
                     />
                   </label>
                   <label>
-                    <input
-                      type="checkbox"
-                      checked={enabled}
-                      onChange={(e) => approve(e.target.checked)}
-                    />
+                    <input type="checkbox" checked={enabled} onChange={(e) => approve(e.target.checked)} />
                     核准此商家
                   </label>
                   <label>
@@ -631,11 +770,9 @@ export function LiveAdmin({ t, go }: AdminProps) {
                       : '可預先開放。平台備妥授權圖檔後，商家可自行選擇是否顯示。'}
                   </p>
                   {(!valid || invalidCap) && (
-                    <p className="au-error">上限須介於 1 到 100 且不低於目前使用量。</p>
+                    <p className="au-error">上限須介於 1 到 100，並保留至少一個管理名額。</p>
                   )}
-                  {c.approved && !enabled && (
-                    <p className="au-error">取消核准後商家將無法繼續使用看板。</p>
-                  )}
+                  {c.approved && !enabled && <p className="au-error">取消核准後商家將無法繼續使用看板。</p>}
                   <div className="actions">
                     <button className="btn" disabled={busy} onClick={() => pick(null)}>
                       取消
@@ -646,9 +783,7 @@ export function LiveAdmin({ t, go }: AdminProps) {
                         !valid ||
                         invalidCap ||
                         busy ||
-                        (enabled === c.approved &&
-                          limit === c.limit &&
-                          emblemAllowed === !!c.emblemAllowed)
+                        (enabled === c.approved && limit === c.limit && emblemAllowed === !!c.emblemAllowed)
                       }
                       onClick={commit}
                     >

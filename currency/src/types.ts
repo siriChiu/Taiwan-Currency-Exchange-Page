@@ -51,6 +51,7 @@ export type Plan = {
 }
 export type Device = { id: string; name: string; type: 'display' | 'manage'; last: number }
 export type Store = {
+  accessMode?: 'approval'
   company: string
   contact: string
   email: string

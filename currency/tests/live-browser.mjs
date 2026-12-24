@@ -1,0 +1,269 @@
+// Run against a connected-mode production build. All HTTP is intercepted, so
+// this tests the compiled UI + real Auth SDK without touching any accounts.
+import { chromium, expect } from '@playwright/test'
+import { resolve } from 'node:path'
+import assert from 'node:assert/strict'
+
+const dist = resolve(process.env.CW_LIVE_DIST || 'dist')
+const app = 'https://board.example.test'
+const auth = 'https://fixture.supabase.co'
+const owner = 'shop@example.test',
+  reviewer = 'admin@example.test'
+const user = { id: crypto.randomUUID(), email: owner, factors: [] }
+const session = () => ({
+  access_token: 'fixture-session',
+  refresh_token: 'fixture-refresh',
+  expires_in: 3600,
+  token_type: 'bearer',
+  user,
+})
+const pub = {
+  id: 1,
+  at: Date.now(),
+  look: { theme: 'jade', dark: true, flags: true, lang: 'zh', shop: '測試店', size: 1, logo: '' },
+  rates: [
+    {
+      code: 'USD',
+      base: '31.50',
+      enabled: true,
+      paused: false,
+      precision: 2,
+      deduction: '0',
+      mode: 'fixed',
+    },
+    {
+      code: 'JPY',
+      base: '0.2140',
+      enabled: true,
+      paused: false,
+      precision: 4,
+      deduction: '0',
+      mode: 'fixed',
+    },
+  ],
+}
+const store = {
+  accessMode: 'approval',
+  approved: false,
+  limit: 5,
+  devices: [],
+  company: '測試店',
+  contact: '王小姐',
+  email: owner,
+  pub,
+  history: [],
+  plan: { status: 'new', end: 0 },
+}
+const browser = await chromium.launch({
+  executablePath: process.env.PLAYWRIGHT_BROWSER,
+  headless: true,
+  args: ['--no-sandbox', '--disable-gpu'],
+})
+const context = await browser.newContext({
+  viewport: { width: 390, height: 844 },
+  reducedMotion: 'reduce',
+  serviceWorkers: 'block',
+})
+context.setDefaultTimeout(8000)
+
+const errors = [],
+  posts = []
+let fresh = true,
+  registered = false,
+  linkRequested = false,
+  challenge = false,
+  admins = 0,
+  enrolls = 0
+context.on('weberror', (e) => errors.push(e.error().message))
+await context.route('**/*', async (route) => {
+  const req = route.request(),
+    url = new URL(req.url()),
+    path = url.pathname
+  const headers = {
+    'access-control-allow-origin': app,
+    'access-control-allow-methods': 'GET, PUT, POST, DELETE, PATCH, OPTIONS',
+    'access-control-allow-headers': req.headers()['access-control-request-headers'] || '*',
+  }
+  const response = (json, status = 200) =>
+    route.fulfill({ status, json, headers: { ...headers, 'X-Source-Fresh': fresh ? '1' : '0' } })
+  if (req.method() === 'OPTIONS') return response({})
+  if (url.origin === app && !path.startsWith('/api/')) {
+    if (req.resourceType() === 'document') return route.fulfill({ path: resolve(dist, 'index.html') })
+    if (/^\/assets\/[\w.-]+\.(?:js|css)$/.test(path))
+      return route.fulfill({ path: resolve(dist, path.slice(1)) })
+    return route.fulfill({ status: 404 })
+  }
+  if (url.origin === app) {
+    if (path === '/api/config')
+      return response({ url: auth, key: 'sb_publishable_example', accessMode: 'approval' })
+    if (path === '/api/register') {
+      const data = req.postDataJSON()
+      registered = data.email === owner && data.company === store.company && data.contact === store.contact
+      return response(store)
+    }
+    if (path === '/api/me') return response(store)
+    if (path === '/api/publication') {
+      const data = req.postDataJSON()
+      if (data.expectedId !== store.pub.id || !fresh || !store.approved)
+        return response({ error: 'conflict' }, 409)
+      posts.push(data)
+      store.history.unshift(store.pub)
+      store.pub = { ...data.pub, id: data.expectedId + 1 }
+      return response(store)
+    }
+    if (path === '/api/logout') return response({ ok: true })
+    if (path === '/api/admin/access')
+      return user.email === reviewer ? response({ allowed: true }) : response({ error: 'forbidden' }, 403)
+    if (path === '/api/admin/feed')
+      return response({ observedAt: null, fresh: false, current: false, count: 0 })
+    if (path === '/api/admin/companies') {
+      admins++
+      return challenge ? response([store]) : response({ error: 'mfa_required' }, 403)
+    }
+  }
+  if (url.origin === auth) {
+    if (path === '/auth/v1/otp') {
+      const data = req.postDataJSON()
+      const redirect = new URL(url.searchParams.get('redirect_to'))
+      linkRequested = Boolean(
+        data.code_challenge && redirect.origin === app && redirect.pathname === '/signup',
+      )
+      return response({})
+    }
+    if (path === '/auth/v1/token') {
+      const data = req.postDataJSON()
+      if (url.searchParams.get('grant_type') === 'pkce' && !data.code_verifier)
+        return response({ error: 'missing_verifier' }, 400)
+      user.email = data.email || owner
+      return response(session())
+    }
+    if (path === '/auth/v1/verify') return response(session())
+    if (path === '/auth/v1/user') return response(user)
+    if (path === '/auth/v1/logout') return route.fulfill({ status: 204, headers })
+    if (path === '/auth/v1/factors') {
+      enrolls++
+      return response({
+        type: 'totp',
+        id: 'mock-factor',
+        totp: { uri: 'otpauth://totp/Example', secret: 'EXAMPLE' },
+      })
+    }
+    if (path === '/auth/v1/factors/mock-factor/challenge')
+      return response({ id: 'test-challenge', type: 'totp' })
+    if (path === '/auth/v1/factors/mock-factor/verify') {
+      challenge = true
+      return response(session())
+    }
+  }
+  errors.push(req.method() + ' ' + path)
+  return response({ error: 'unhandled' }, 400)
+})
+const p = await context.newPage()
+const button = (name) => p.getByRole('button', { name, exact: true })
+const heading = (name) => expect(p.locator('h1')).toHaveText(name)
+const login = async (email) => {
+  await p.getByLabel('Email').fill(email)
+  await p.locator('input[type=password]').fill('local-fixture')
+  await button('登入').click()
+}
+const noBilling = async () =>
+  expect(p.locator('body')).not.toContainText(/訂閱|付款|試用|查看方案|示範商家/)
+try {
+  await p.goto(app + '/signup')
+  await p.getByLabel('公司名稱').fill(store.company)
+  await p.getByLabel('聯絡人').fill(store.contact)
+  await p.getByLabel('Email').fill(owner)
+  await button('寄送驗證信').click()
+  await heading('驗證電子郵件')
+  assert(linkRequested)
+  await p.goto(app + '/signup?code=fixture')
+  await heading('設定登入密碼')
+  assert.equal(p.url(), app + '/signup')
+  await p.locator('input[type=password]').fill('local-fixture')
+  await button('設定密碼並送審').click()
+  await heading('等待審核')
+  assert(registered)
+  await noBilling()
+  await expect(p.locator('.cw-board')).toHaveCount(0)
+  store.approved = true
+  fresh = false
+  await button('查看進度').click()
+  await expect(p.locator('main')).toContainText('暫無臺銀行情')
+  await expect(p.locator('main')).not.toContainText(/30\.80|31\.50/)
+  fresh = true
+  await button('重試').click()
+  await heading('初始設定')
+  await button('下一步').click()
+  await button('下一步').click()
+  await p.locator('.setup-entry input').fill('0.30')
+  await button('下一步').click()
+  await button('下一步').click()
+  await expect(button('完成')).toBeDisabled()
+  assert.equal(posts.length, 0)
+  await p.locator('.setup-zero input').check()
+  await button('完成').click()
+  await expect(p.locator('.cw-board')).toContainText('31.20')
+  await expect(p.locator('.cw-credit')).toContainText('資料來源：臺灣銀行')
+  assert.equal(posts.length, 1)
+  await button('設定').click()
+  await noBilling()
+  await button('USD 降低店價').click()
+  await expect(p.locator('.sync-label')).toHaveText('已儲存')
+  assert.equal(posts.length, 2)
+  await button('顯示看板').click()
+  await p.reload()
+  await expect(p.locator('.cw-board')).toContainText('31.19')
+  await p.goto(app + '/app/billing')
+  await heading('帳號與設定')
+  await noBilling()
+  await button('登出').click()
+  await heading('登入商家帳號')
+  await p.goto(app + '/pair#ABCDEFGHIJKL')
+  await p.getByLabel('Email').fill(owner)
+  await button('忘記密碼？').click()
+  await heading('驗證電子郵件')
+  await p.getByLabel('驗證碼').fill('101010')
+  await button('驗證信箱').click()
+  await heading('設定登入密碼')
+  await p.locator('input[type=password]').fill('local-fixture-updated')
+  await button('更新密碼').click()
+  await expect(p.getByRole('dialog').locator('.pair-code')).toHaveValue('ABCD EFGH IJKL')
+  await noBilling()
+  await p.goto(app + '/admin')
+  await login(owner)
+  await expect(p.getByRole('alert')).toContainText('沒有管理權限')
+  assert.equal(enrolls, 0)
+  assert.equal(admins, 0)
+  await login(reviewer)
+  await heading('設定驗證器')
+  await expect(p.locator('.au-enroll img')).toBeVisible()
+  assert.equal(enrolls, 1)
+  assert.equal(admins, 0)
+  await p.getByLabel('驗證碼').fill('111111')
+  await button('驗證並登入').click()
+  await heading('平台管理中心')
+  await expect(p.locator('body')).toContainText(store.company)
+  assert.equal(admins, 1)
+  await expect(button('立即更新')).toBeEnabled()
+  await noBilling()
+  await button('登出').click()
+  await heading('登入商家帳號')
+  challenge = false
+  user.factors = [{ id: 'mock-factor', factor_type: 'totp', status: 'verified' }]
+  await p.goto(app + '/admin')
+  await login(reviewer)
+  await heading('雙重驗證')
+  await expect(p.locator('.au-enroll')).toHaveCount(0)
+  assert.equal(admins, 1)
+  assert.equal(enrolls, 1)
+  await p.getByLabel('驗證碼').fill('111111')
+  await button('驗證並登入').click()
+  await expect(p.locator('body')).toContainText(store.company)
+  assert.equal(admins, 2)
+  assert.deepEqual(errors, [])
+  console.log(
+    'Live UI with mocked HTTP: PKCE signup, email OTP recovery, review, missing rates, first setup, autosave, pairing, admin MFA and no subscriptions passed.',
+  )
+} finally {
+  await browser.close()
+}

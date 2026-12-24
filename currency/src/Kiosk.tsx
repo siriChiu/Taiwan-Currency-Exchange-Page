@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Expand, RotateCw, Smartphone, KeyRound, Monitor, ChevronLeft } from 'lucide-react'
 import QRCode from 'qrcode'
 import { createClient } from '@supabase/supabase-js'
-import { live } from './live'
+import { live, supabaseUrl, supabaseAnonKey } from './live'
 import { Mark, access } from './ui'
 import { Board } from './Board'
 import type { Publication, Store, Text } from './types'
@@ -44,18 +44,14 @@ async function publicPost<T>(
 }
 // Never persist a Supabase merchant session on a dedicated display.
 async function direct(email: string, password: string, code: string, name: string) {
-  const ephemeral = createClient(
-    import.meta.env.VITE_SUPABASE_URL,
-    import.meta.env.VITE_SUPABASE_ANON_KEY,
-    {
-      auth: {
-        persistSession: false,
-        autoRefreshToken: false,
-        detectSessionInUrl: false,
-        storageKey: 'cw.transient',
-      },
+  const ephemeral = createClient(supabaseUrl, supabaseAnonKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+      storageKey: 'cw.transient',
     },
-  )
+  })
   const { data, error } = await ephemeral.auth.signInWithPassword({ email, password })
   if (error || !data.session) throw Error('login')
   const headers = {
@@ -303,9 +299,9 @@ export function Kiosk({ t }: { t: Text }) {
                         'スマホで端末を交換してください。',
                       )
                     : t(
-                        '無法連接，請檢查帳密及訂閱。',
-                        'Check login and subscription.',
-                        'アカウントと契約を確認してください。',
+                        '請確認帳密及商家審核狀態。',
+                        'Check your credentials and approval status.',
+                        'アカウントと承認状況をご確認ください。',
                       ),
                 )
               } finally {

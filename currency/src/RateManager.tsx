@@ -17,7 +17,7 @@ import {
   SlidersHorizontal,
 } from 'lucide-react'
 import { Flag } from './Flag'
-import { Dialog, dateTime, access } from './ui'
+import { Dialog, dateTime, boardAccess } from './ui'
 import type { Rate, Context } from './types'
 import {
   currencyName,
@@ -68,7 +68,7 @@ export function Rates(c: Props) {
   const usd = rates.find((r) => r.code === 'USD')!
   const nextUSD = usd.base === '32.00' ? '32.50' : '32.00'
   const simulatedUSD = { ...usd, base: nextUSD }
-  const available = access(store.plan.end, store.plan.status, store.approved) && fresh
+  const available = boardAccess(store, c.demo) && fresh
   const badTarget = input?.field === 'price' && !forPrice(picked, input.value)
   const badDeduction = input?.field === 'deduction' && !valid({ ...picked, deduction: input.value })
   const modeName = (r: Rate) =>
@@ -184,8 +184,10 @@ export function Rates(c: Props) {
                 'Rates unavailable. Try again later.',
                 'レート更新までお待ちください。',
               )
-            : t('請先啟用試用或訂閱', 'Start a trial or subscribe', '利用を開始してください')}
-          {fresh && (
+            : !c.demo
+              ? t('等待審核', 'Pending approval', '承認待ち')
+              : t('請先啟用試用或訂閱', 'Start a trial or subscribe', '利用を開始してください')}
+          {fresh && c.demo && (
             <button className="btn" onClick={() => go('billing')}>
               {t('查看訂閱', 'Subscription', '契約情報')}
             </button>
@@ -264,7 +266,7 @@ export function Rates(c: Props) {
       <div className="rm-foot">
         <span>
           {t(
-            c.demo ? '測試資料，請勿用於交易' : '臺銀現鈔買入價 · 每小時更新',
+            c.demo ? '測試資料，請勿用於交易' : '資料來源：臺灣銀行 · 現鈔買入價 · 每小時更新',
             c.demo ? 'Test rates only' : 'Bank of Taiwan cash rates · Hourly',
             c.demo ? 'テスト用レート' : '台湾銀行の現金買取 · 毎時更新',
           )}

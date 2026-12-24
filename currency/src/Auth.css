@@ -199,3 +199,26 @@
     animation: none;
   }
 }
+.cw-auth .au-enroll {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.cw-auth .au-enroll img {
+  width: min(100%, 220px);
+  image-rendering: pixelated;
+}
+.cw-auth .au-enroll details {
+  width: 100%;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.cw-auth .au-enroll summary {
+  cursor: pointer;
+  color: var(--accent);
+  min-height: 36px;
+}
+.cw-auth .au-enroll code {
+  user-select: all;
+}

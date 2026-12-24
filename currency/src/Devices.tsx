@@ -15,7 +15,7 @@ import {
   ScanLine,
 } from 'lucide-react'
 import type { Context, Device } from './types'
-import { Dialog, access } from './ui'
+import { Dialog, boardAccess } from './ui'
 import { api, deviceId } from './live'
 import { getCode, spaced } from './Kiosk'
 const screenUrl = location.protocol === 'file:' ? '#/screen' : '/screen'
@@ -25,7 +25,7 @@ function openScreen() {
 }
 export function Devices(c: Context & { pairing: boolean; refresh: () => Promise<void> }) {
   const {
-    store: { limit, devices, plan, approved },
+    store: { limit, devices },
     notify,
     save,
     go,
@@ -42,7 +42,7 @@ export function Devices(c: Context & { pairing: boolean; refresh: () => Promise<
     [busy, wait] = useState(false)
   const old = devices.find((d) => d.id === id),
     remove = action === 'remove'
-  const available = access(plan.end, plan.status, approved)
+  const available = boardAccess(c.store, demo)
   const starting = devices.length >= limit && !id
   function close() {
     set('')
@@ -51,7 +51,11 @@ export function Devices(c: Context & { pairing: boolean; refresh: () => Promise<
   }
   function add(device?: Device) {
     if (!available) {
-      notify(t('請先啟用試用或訂閱', 'Start a trial or subscribe first', '利用権を確認してください'))
+      notify(
+        !demo
+          ? t('等待審核', 'Pending approval', '承認待ち')
+          : t('請先啟用試用或訂閱', 'Start a trial or subscribe first', '利用権を確認してください'),
+      )
       return
     }
     input(getCode())
@@ -297,11 +301,13 @@ export function Devices(c: Context & { pairing: boolean; refresh: () => Promise<
               )}
               {!available && (
                 <p className="bad">
-                  {t(
-                    '審核通過後，請先啟用試用或訂閱。',
-                    'Activate a trial or subscription first.',
-                    '審査後に契約してください。',
-                  )}
+                  {!demo
+                    ? t('等待審核', 'Pending approval', '承認待ち')
+                    : t(
+                        '審核通過後，請先啟用試用或訂閱。',
+                        'Activate a trial or subscription first.',
+                        '審査後に契約してください。',
+                      )}
                 </p>
               )}
             </>
@@ -356,11 +362,13 @@ export function Settings({ c, signOut, reset }: { c: Context; signOut: () => voi
             <span>{t('裝置管理', 'Devices', '端末管理')}</span>
             <ChevronRight size={16} />
           </button>
-          <button className="device-link" onClick={() => go('billing')}>
-            <WalletCards size={18} />
-            <span>{t('訂閱與付款', 'Subscription', '契約と支払い')}</span>
-            <ChevronRight size={16} />
-          </button>
+          {c.demo && (
+            <button className="device-link" onClick={() => go('billing')}>
+              <WalletCards size={18} />
+              <span>{t('訂閱與付款', 'Subscription', '契約と支払い')}</span>
+              <ChevronRight size={16} />
+            </button>
+          )}
           <button className="device-link" onClick={() => go('setup')}>
             <WandSparkles size={18} />
             <span>{t('初始設定精靈', 'Setup guide', '初期設定')}</span>
@@ -387,9 +395,9 @@ export function Settings({ c, signOut, reset }: { c: Context; signOut: () => voi
                   'サンプルデータはこのブラウザ内に保存されます。',
                 )
               : t(
-                  '目前已連接伺服器，付款功能尚未啟用。',
-                  'Server connected. Payments are disabled.',
-                  'サーバー接続中。決済は無効です。',
+                  '看板設定會自動同步到已連接的螢幕。',
+                  'Board changes sync to connected screens.',
+                  '変更は接続した画面に自動で反映されます。',
                 )}
           </p>
           {c.demo && (

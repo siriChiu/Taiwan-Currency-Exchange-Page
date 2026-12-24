@@ -1964,3 +1964,37 @@ body:has(.playback.no-paper),
     transition: none;
   }
 }
+
+.live-first {
+  max-width: 1140px;
+  margin: 0 auto;
+  padding: 0 clamp(12px, 4vw, 32px) max(22px, env(safe-area-inset-bottom));
+}
+.live-first > header {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 16px;
+}
+.live-first .brand {
+  padding: 0;
+  margin-right: auto;
+}
+.live-first .btn.ghost {
+  padding-inline: 10px;
+}
+.live-first .cw-setup .setup-footer {
+  bottom: 0;
+  padding-bottom: max(11px, env(safe-area-inset-bottom));
+}
+@media (max-width: 420px) {
+  .live-first .brand b {
+    font-size: 1rem;
+  }
+  .live-first .brand {
+    gap: 6px;
+  }
+  .live-first > header .btn {
+    padding-inline: 8px;
+  }
+}

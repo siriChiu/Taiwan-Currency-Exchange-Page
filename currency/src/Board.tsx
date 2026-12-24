@@ -132,7 +132,7 @@ export function Board({
     scale = Math.min(1.62, h / 600),
     k = sizeScale(look.size)
   const top = (hasMast ? 86 : 18) * scale,
-    bot = 18 * scale,
+    bot = (demo ? 18 : 42) * scale,
     room = h - top - bot
   const margin = 32,
     span = 1000 - 2 * margin
@@ -205,6 +205,17 @@ export function Board({
           </div>
         )}
         {!n && <div className="cw-unavailable">{stop}</div>}
+        {!demo && (
+          <div className="cw-credit" style={{ ...plate(margin, h - bot, span, bot), fontSize: 17 * scale }}>
+            {
+              {
+                zh: '店家訂價 · 資料來源：臺灣銀行',
+                en: 'Store rates · Source: Bank of Taiwan',
+                ja: '店舗独自レート · 出典：台湾銀行',
+              }[lang]
+            }
+          </div>
+        )}
         {rates.map((r, i) => {
           const focus = hero && i === 0
           const col = grid ? i % columns : Math.floor(i / rows),

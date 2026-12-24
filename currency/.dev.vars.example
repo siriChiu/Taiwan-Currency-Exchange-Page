@@ -1,7 +1,12 @@
-# Local Worker configuration. Copy to .dev.vars, never commit that file.
+# Local Worker only. Do not commit .dev.vars or paste the keys in chat.
 SUPABASE_URL=
 SUPABASE_ANON_KEY=
-SUPABASE_SERVICE_ROLE_KEY=
-RATES_URL=
-RATES_TOKEN=
+# Use a Worker-specific key. Leave the service-role key unset.
+CW_RPC_KEY=
+# Legacy server-only alternative when CW_RPC_KEY is absent.
+# SUPABASE_SERVICE_ROLE_KEY=
+RATES_SOURCE=bot
+# For a contracted JSON source use RATES_SOURCE=json and set:
+# RATES_URL=
+# RATES_TOKEN=
 BANK_EMBLEM=disabled

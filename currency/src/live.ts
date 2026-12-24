@@ -1,15 +1,45 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 
 export const live = import.meta.env.VITE_MODE === 'live'
-export let sourceFresh = true
+export let sourceFresh = !live
+
+// One connected build can be promoted without embedding a project's keys.
+// The Worker only exposes the Supabase URL and public client key.
+async function readPublicConfig() {
+  if (!live) return null
+  if (import.meta.env.DEV && import.meta.env.VITE_SUPABASE_URL && import.meta.env.VITE_SUPABASE_ANON_KEY)
+    return { url: import.meta.env.VITE_SUPABASE_URL, key: import.meta.env.VITE_SUPABASE_ANON_KEY }
+  try {
+    const response = await fetch('/api/config', {
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(12000),
+    })
+    if (response.ok) {
+      const config = (await response.json()) as Record<string, unknown>
+      if (
+        typeof config.url === 'string' &&
+        typeof config.key === 'string' &&
+        config.accessMode === 'approval'
+      )
+        return { url: config.url, key: config.key }
+    }
+  } catch {
+    /* A failed bootstrap must never switch to local demo mode. */
+  }
+  return null
+}
+const config = await readPublicConfig()
+export const supabaseUrl: string = config?.url || ''
+export const supabaseAnonKey: string = config?.key || ''
 
 function initialize(): SupabaseClient | null {
   if (!live || location.pathname.replace(/\/$/, '') === '/screen') return null
-  const url = import.meta.env.VITE_SUPABASE_URL,
-    key = import.meta.env.VITE_SUPABASE_ANON_KEY
+  const url = supabaseUrl,
+    key = supabaseAnonKey
   if (!url || !key) return null
   try {
-    return createClient(url, key, { auth: { detectSessionInUrl: false } })
+    return createClient(url, key, { auth: { detectSessionInUrl: false, flowType: 'pkce' } })
   } catch {
     return null
   }
@@ -44,8 +74,6 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
     },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   })
-  if (path === '/me' || path === '/trial/start' || path === '/publication')
-    sourceFresh = response.headers.get('X-Source-Fresh') === '1'
   const result: unknown = response.status === 204 ? null : await response.json()
   if (!response.ok)
     throw Error(
@@ -53,6 +81,8 @@ export async function api<T>(path: string, method = 'GET', body?: unknown): Prom
         ? result.error
         : 'service_error',
     )
+  if (path === '/me' || path === '/register' || path === '/publication')
+    sourceFresh = response.headers.get('X-Source-Fresh') === '1'
   return result as T
 }
 

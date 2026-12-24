@@ -13,8 +13,8 @@ import {
 } from 'lucide-react'
 import { BankChoice, Board } from './Board'
 import { Flag } from './Flag'
-import { catalogRates, currencyName, exchangeAmount, quote, step, switchRule, units } from './rates'
-import { access } from './ui'
+import { currencyName, exchangeAmount, quote, step, switchRule, units } from './rates'
+import { boardAccess } from './ui'
 import type { Context, Lang, Look, Publication, Rate } from './types'
 import './Setup.css'
 
@@ -61,15 +61,15 @@ function initial(storage: Storage | undefined, key: string, pub: Publication): D
 }
 
 export function Setup({ store, t, lang, demo, changeBoard, go }: Context) {
-  const allowed = access(store.plan.end, store.plan.status, store.approved)
-  const exampleOnly = !demo && !allowed
-  const source = exampleOnly
+  const allowed = boardAccess(store, demo)
+  // Don't turn the initial zero-spread defaults into customer prices while
+  // the merchant is still choosing currencies or typing the shop's name.
+  const firstSetup = !demo && !store.history.length
+  const staged = !allowed || firstSetup
+  const source = firstSetup
     ? {
         ...store.pub,
-        rates: store.pub.rates.map((r) => ({
-          ...r,
-          base: catalogRates.find((c) => c.code === r.code)?.base || '',
-        })),
+        rates: store.pub.rates.map((r) => ({ ...r, enabled: r.enabled && !!r.base })),
       }
     : store.pub
   const key = 'cw.setup.v1.' + (demo ? 'demo.' : 'live.') + store.email
@@ -86,8 +86,21 @@ export function Setup({ store, t, lang, demo, changeBoard, go }: Context) {
   const [local, persist] = useState(!!storage)
   const [typing, setTyping] = useState<string | null>(null)
   const [editing, setEditing] = useState<{ code: string; value: string } | null>(null)
-  // Active accounts edit the latest revision. An inactive account can rehearse locally.
-  const base = allowed ? store.pub : draft.pub
+  const [confirmed, confirmZero] = useState('')
+  // Refresh the feed without discarding choices made in the initial wizard.
+  const base = firstSetup
+    ? {
+        ...draft.pub,
+        id: store.pub.id,
+        at: store.pub.at,
+        rates: draft.pub.rates.map((r) => ({
+          ...r,
+          base: store.pub.rates.find((current) => current.code === r.code)?.base ?? '',
+        })),
+      }
+    : staged
+      ? draft.pub
+      : store.pub
   const pub = {
     ...base,
     look: {
@@ -106,6 +119,13 @@ export function Setup({ store, t, lang, demo, changeBoard, go }: Context) {
   const selected = rates.filter((r) => r.enabled)
   const chosen = selected.find((r) => r.code === target) ?? selected[0]
   const invalid = selected.find((r) => !quote({ ...r, paused: false }))
+  const noSpread = firstSetup
+    ? selected
+        .filter((r) => !r.paused && units(r.deduction) === 0n)
+        .map((r) => r.code)
+        .join(', ')
+    : ''
+  const reviewKey = noSpread ? store.pub.id + ':' + noSpread : ''
   const complete = !!look.shop.trim() && selected.some((r) => quote(r)) && !invalid
   const detail = [
     [t('店家', 'Store', '店名'), t('店名與語言', 'Name and language', '店名と言語')],
@@ -121,6 +141,7 @@ export function Setup({ store, t, lang, demo, changeBoard, go }: Context) {
     t('主力幣放大', 'Spotlight', '注目通貨'),
   ]
   const jump = (n: number) => {
+    confirmZero('')
     set({ index: n, pub })
     setEditing(null)
     setTyping(null)
@@ -131,12 +152,12 @@ export function Setup({ store, t, lang, demo, changeBoard, go }: Context) {
     })
   }
   const editLook = (changes: Partial<Look>) => {
-    if (!allowed) set({ index, pub: { ...pub, look: { ...look, ...changes } } })
+    if (staged) set({ index, pub: { ...pub, look: { ...look, ...changes } } })
     else if (changes.shop === undefined || changes.shop.trim()) changeBoard({ look: changes })
   }
   const editRates = (fn: (rate: Rate) => Rate) => {
     const next = rates.map(fn)
-    if (!allowed) set({ index, pub: { ...pub, rates: next } })
+    if (staged) set({ index, pub: { ...pub, rates: next } })
     else if (next.some((r) => r.enabled) && next.every((r) => !r.enabled || quote({ ...r, paused: false })))
       changeBoard({ rates: next })
   }
@@ -162,35 +183,26 @@ export function Setup({ store, t, lang, demo, changeBoard, go }: Context) {
   useEffect(() => {
     if (finished.current) return
     try {
-      storage?.setItem(key, JSON.stringify({ index, pub: allowed ? store.pub : pub }))
+      storage?.setItem(key, JSON.stringify({ index, pub: staged ? pub : store.pub }))
     } catch {
       persist(false)
     }
-  }, [index, draft, allowed, store.pub, key, storage])
+  }, [index, draft, staged, store.pub, key, storage])
   const finish = () => {
-    if (!nextOk) return
+    if (!nextOk || (reviewKey && confirmed !== reviewKey)) return
     if (!allowed) {
-      go('billing')
+      if (demo) go('billing')
       return
     }
     if (!store.history.length) changeBoard({ look: pub.look, rates: pub.rates })
     finished.current = true
     try {
-      storage?.removeItem(key)
+      if (!firstSetup) storage?.removeItem(key)
     } catch {}
     go('display')
   }
   return (
     <section className="cw-setup">
-      {exampleOnly && (
-        <div className="warning">
-          {t(
-            '試排中，啟用後請確認匯率。',
-            'Sample rates. Review the live feed after activation.',
-            'サンプルレートです。利用開始後に再確認してください。',
-          )}
-        </div>
-      )}
       <div className="page-heading">
         <div>
           <h1 ref={title} tabIndex={-1}>
@@ -200,10 +212,12 @@ export function Setup({ store, t, lang, demo, changeBoard, go }: Context) {
             <p className="muted">{t('無法保存進度', 'Progress unavailable', '進捗を保存できません')}</p>
           )}
         </div>
-        <button className="btn" onClick={() => go('rates')}>
-          {t('稍後繼續', 'Finish later', 'あとで続ける')}
-          <ChevronRight size={16} />
-        </button>
+        {!firstSetup && (
+          <button className="btn" onClick={() => go('rates')}>
+            {t('稍後繼續', 'Finish later', 'あとで続ける')}
+            <ChevronRight size={16} />
+          </button>
+        )}
       </div>
       <div className="panel setup-surface">
         <ol aria-label={t('設定進度', 'Progress', '進捗')}>
@@ -388,7 +402,7 @@ export function Setup({ store, t, lang, demo, changeBoard, go }: Context) {
                       <Board
                         demoEmblem={store.emblemAllowed ? store.demoEmblem : undefined}
                         pub={{ ...pub, look: { ...look, theme } }}
-                        demo={demo || exampleOnly}
+                        demo={demo}
                       />
                     </div>
                     <span>
@@ -430,7 +444,24 @@ export function Setup({ store, t, lang, demo, changeBoard, go }: Context) {
                     </button>
                   ))}
                 </div>
-                {!allowed && (
+                {reviewKey && (
+                  <label className="setup-zero">
+                    <input
+                      type="checkbox"
+                      checked={confirmed === reviewKey}
+                      onChange={(e) => confirmZero(e.target.checked ? reviewKey : '')}
+                    />
+                    <span>
+                      {t(
+                        '確認以下幣別不扣差價',
+                        'Use the bank rate without a deduction',
+                        '下記の通貨は差額なしで表示',
+                      )}
+                      <b>{noSpread}</b>
+                    </span>
+                  </label>
+                )}
+                {demo && !allowed && (
                   <p className="muted">
                     {!store.approved
                       ? t('等待審核', 'Pending approval', '承認待ち')
@@ -464,7 +495,7 @@ export function Setup({ store, t, lang, demo, changeBoard, go }: Context) {
               <Board
                 demoEmblem={store.emblemAllowed ? store.demoEmblem : undefined}
                 pub={pub}
-                demo={demo || exampleOnly}
+                demo={demo}
               />
             </div>
             <p>
@@ -480,11 +511,11 @@ export function Setup({ store, t, lang, demo, changeBoard, go }: Context) {
           </button>
           <button
             className="btn primary"
-            disabled={!nextOk}
+            disabled={!nextOk || (index === 4 && Boolean(reviewKey) && confirmed !== reviewKey)}
             onClick={() => (index === 4 ? finish() : jump(index + 1))}
           >
             {index === 4 ? (
-              allowed ? (
+              allowed || !demo ? (
                 <>
                   <Check size={16} />
                   {t('完成', 'Done', '完了')}
