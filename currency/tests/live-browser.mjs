@@ -75,7 +75,10 @@ let fresh = true,
   adminLinkRequested = false,
   challenge = false,
   admins = 0,
-  enrolls = 0
+  enrolls = 0,
+  failAdminAccessOnce = false,
+  emailVerifications = 0,
+  authLogouts = 0
 context.on('weberror', (e) => errors.push(e.error().message))
 await context.route('**/*', async (route) => {
   const req = route.request(),
@@ -114,8 +117,13 @@ await context.route('**/*', async (route) => {
       return response(store)
     }
     if (path === '/api/logout') return response({ ok: true })
-    if (path === '/api/admin/access')
+    if (path === '/api/admin/access') {
+      if (user.email === reviewer && failAdminAccessOnce) {
+        failAdminAccessOnce = false
+        return response({ error: 'service_error' }, 503)
+      }
       return user.email === reviewer ? response({ allowed: true }) : response({ error: 'forbidden' }, 403)
+    }
     if (path === '/api/admin/feed')
       return response({ observedAt: null, fresh: false, current: false, count: 0 })
     if (path === '/api/admin/companies') {
@@ -141,9 +149,13 @@ await context.route('**/*', async (route) => {
       user.email = data.email || owner
       return response(session())
     }
-    if (path === '/auth/v1/verify') { user.email = otpEmail || owner; return response(session()) }
+    if (path === '/auth/v1/verify') {
+      emailVerifications++
+      user.email = otpEmail || owner
+      return response(session())
+    }
     if (path === '/auth/v1/user') return response(user)
-    if (path === '/auth/v1/logout') return route.fulfill({ status: 204, headers })
+    if (path === '/auth/v1/logout') { authLogouts++; return route.fulfill({ status: 204, headers }) }
     if (path === '/auth/v1/factors') {
       enrolls++
       return response({
@@ -245,9 +257,19 @@ try {
   await button('寄送驗證信').click()
   await heading('驗證電子郵件')
   assert(adminLinkRequested)
-  await p.getByLabel('驗證碼').fill('101010')
+  failAdminAccessOnce = true
+  const beforeVerify = emailVerifications, beforeLogout = authLogouts
+  await p.getByLabel('驗證碼').fill('12345678')
   await button('驗證信箱').click()
+  await heading('信箱已驗證')
+  await expect(p.getByRole('alert')).toContainText('暫時無法確認管理員權限')
+  await expect(p.getByLabel('驗證碼')).toHaveCount(0)
+  assert.equal(emailVerifications, beforeVerify + 1)
+  assert.equal(authLogouts, beforeLogout)
+  await button('重試權限檢查').click()
   await heading('設定登入密碼')
+  assert.equal(emailVerifications, beforeVerify + 1)
+  assert.equal(authLogouts, beforeLogout)
   assert.equal(admins, 0)
   await p.locator('input[type=password]').fill('local-fixture-admin')
   await button('更新密碼').click()

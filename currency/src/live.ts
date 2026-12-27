@@ -49,7 +49,7 @@ export const client = initialize()
 const storageKey = 'cw.dev1.device-id'
 export function deviceId() {
   let id = localStorage.getItem(storageKey)
-  if (!id) {
+  if (!id || !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id)) {
     id = crypto.randomUUID()
     localStorage.setItem(storageKey, id)
   }
@@ -57,17 +57,23 @@ export function deviceId() {
 }
 
 /** The Worker verifies identity, workspace and permissions. Browser data is never authoritative. */
-export async function api<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+export async function api<T>(path: string, method = 'GET', body?: unknown, verifiedToken?: string): Promise<T> {
   if (!client) throw Error('not_configured')
-  const { data, error } = await client.auth.getSession()
-  if (error || !data.session) throw Error('unauthorized')
+  // Immediately after verification, use the token returned by GoTrue itself
+  // rather than depend on a concurrent browser session-store update.
+  let token = verifiedToken
+  if (!token) {
+    const { data, error } = await client.auth.getSession()
+    if (error || !data.session) throw Error('unauthorized')
+    token = data.session.access_token
+  }
   const response = await fetch('/api' + path, {
     method,
     cache: 'no-store',
     redirect: 'error',
     signal: AbortSignal.timeout(20000),
     headers: {
-      Authorization: 'Bearer ' + data.session.access_token,
+      Authorization: 'Bearer ' + token,
       'X-Device-Id': deviceId(),
       'X-Device-Type': 'manage',
       ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),

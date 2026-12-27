@@ -27,7 +27,7 @@ type AuthProps = {
   done: () => void
   onDemoRegister?: (company: string, contact: string, email: string) => void
 }
-type Step = 'email' | 'password' | 'code' | 'new-password' | 'register' | 'totp'
+type Step = 'email' | 'password' | 'code' | 'admin-access' | 'new-password' | 'register' | 'totp'
 
 // The verification link can open a second tab. Save form data only while
 // waiting for the same browser to complete the PKCE exchange.
@@ -92,6 +92,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
       ? t('管理員登入', 'Admin sign in', '管理者ログイン')
       : t('登入商家帳號', 'Merchant sign in', '店舗ログイン'),
     code: t('驗證電子郵件', 'Verify your email', 'メールアドレスの確認'),
+    'admin-access': t('信箱已驗證', 'Email verified', 'メール認証完了'),
     'new-password': t('設定登入密碼', 'Create your password', 'パスワードを設定'),
     register: t('完成商家申請', 'Complete registration', '登録申請の完了'),
     totp: t('雙重驗證', 'Two-factor verification', '二要素認証'),
@@ -104,6 +105,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
       ? t('登入', 'Sign in', 'ログイン')
       : t('進入示範帳號', 'Enter demo account', 'デモアカウントへ'),
     code: t('驗證信箱', 'Verify email', '認証する'),
+    'admin-access': t('重試權限檢查', 'Retry access check', '権限確認を再試行'),
     'new-password': signup
       ? t('設定密碼並送審', 'Set password and submit', 'パスワードを設定して申請')
       : t('更新密碼', 'Update password', 'パスワードを変更'),
@@ -123,6 +125,11 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
       '用同一瀏覽器開啟信中連結，或輸入驗證碼。',
       'Open the email link in this browser or enter the code.',
       '同じブラウザでメールのリンクを開くか、認証コードを入力してください。',
+    ),
+    'admin-access': t(
+      '正在確認管理員權限。不需再次輸入驗證碼。',
+      'Checking administrator access. No new verification code is needed.',
+      '管理者権限を確認しています。認証コードの再入力は不要です。',
     ),
     'new-password': t(
       '請使用至少 8 個字元。',
@@ -174,29 +181,49 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
           await auth.signOut({ scope: 'local' })
           throw Error('invalid')
         }
-        if (admin) await requireAdminAccess(auth)
         mail(form.email)
         shop(form.company)
         person(form.contact)
         if (!signup && /^[A-Z0-9]{12}$/.test(form.pair)) restorePair(form.pair)
         forgetPending()
-        advance('new-password')
+        if (admin) await finishAdminEmail(auth, data.session?.access_token)
+        else advance('new-password')
       })
       .catch(() => warn(retry))
       .finally(() => spin(false))
   }, [])
-  async function requireAdminAccess(auth: NonNullable<typeof client>['auth']) {
+  async function requireAdminAccess(accessToken?: string) {
+    const access = await api<{ allowed: boolean }>('/admin/access', 'GET', undefined, accessToken)
+    if (access?.allowed !== true) throw Error('forbidden')
+  }
+  // An OTP is consumed once GoTrue accepts it. A subsequent Worker/network
+  // failure is NOT an OTP failure, and must not discard a verified session.
+  // Retrying this step does not grant any access: only the Worker can claim
+  // the invited identity and all admin data still requires AAL2.
+  async function finishAdminEmail(auth: NonNullable<typeof client>['auth'], accessToken?: string) {
+    advance('admin-access')
+    forgetPending()
+    code('')
     try {
-      const access = await api<{ allowed: boolean }>('/admin/access')
-      if (access?.allowed !== true) throw Error('forbidden')
+      await requireAdminAccess(accessToken)
+      advance('new-password')
     } catch (e) {
-      await auth.signOut({ scope: 'local' }).catch(() => {})
-      throw e
+      if (e instanceof Error && (e.message === 'forbidden' || e.message === 'unverified')) {
+        await auth.signOut({ scope: 'local' }).catch(() => {})
+        advance('email')
+        warn(t('這個帳號沒有管理權限。', 'Administrator access required.', '管理者権限が必要です。'))
+      } else {
+        warn(t(
+          '信箱已驗證，但暫時無法確認管理員權限。請重試。',
+          'Email verified, but administrator access could not be checked. Please retry.',
+          'メール認証は完了しましたが、管理者権限を確認できません。再試行してください。',
+        ))
+      }
     }
   }
   async function startAdminMfa(auth: NonNullable<typeof client>['auth']) {
     try {
-      await requireAdminAccess(auth)
+      await requireAdminAccess()
       const factors = await auth.mfa.listFactors()
       if (factors.error) throw factors.error
       const totp = factors.data.totp.find((f) => f.status === 'verified')
@@ -301,13 +328,17 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
         advance('code')
         return
       }
+      if (step === 'admin-access') {
+        await finishAdminEmail(auth)
+        return
+      }
       if (step === 'code') {
-        const { error } = await auth.verifyOtp({ email: addr, token: otp, type: 'email' })
+        const { data, error } = await auth.verifyOtp({ email: addr, token: otp, type: 'email' })
         if (error) throw error
-        if (admin) await requireAdminAccess(auth)
         forgetPending()
         code('')
-        advance('new-password')
+        if (admin) await finishAdminEmail(auth, data.session?.access_token)
+        else advance('new-password')
         return
       }
       if (setPass) {
@@ -415,7 +446,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
                 )
               : message[step]}
           </p>
-          {verify && <b>{email}</b>}
+          {(verify || step === 'admin-access') && <b>{email}</b>}
         </div>
         {missing && (
           <p className="au-error" role="alert">
@@ -555,13 +586,13 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
                 {t('忘記密碼？', 'Reset password', 'パスワードを忘れた場合')}
               </button>
             )}
-            {verify && (
+            {(verify || step === 'admin-access') && (
               <button
                 type="button"
                 className="btn ghost"
                 disabled={busy}
                 onClick={() => {
-                  if (step === 'totp') {
+                  if (step === 'totp' || step === 'admin-access') {
                     enroll(null)
                     void logout().catch(() => {})
                   } else forgetPending()
@@ -582,7 +613,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
               : t('註冊新商家', 'Register your company', '店舗を登録')}
           </button>
         )}
-        {admin && !verify && (
+        {admin && !verify && step !== 'admin-access' && (
           <button className="btn ghost" disabled={busy} onClick={() => go('login')}>
             {t('商家登入', 'Merchant sign in', '店舗ログイン')}
           </button>
