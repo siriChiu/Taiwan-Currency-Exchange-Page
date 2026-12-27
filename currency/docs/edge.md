@@ -36,9 +36,9 @@ curl 'http://localhost:8787/__scheduled?cron=0+*+*+*+*'
 
 ## 行情來源
 
-預設 `RATES_SOURCE=bot`，每小時整點一次，讀取[臺灣銀行牌告匯率](https://rate.bot.com.tw/xrt?Lang=zh-TW)的最新掛牌時間與現金買入欄。時間以臺北時區解析。19 種幣別須完整到齊，無價記為空值。來源回傳驗證頁、誤植欄位、過期或未來時間時，整批拒絕。掛牌超過兩小時會停止報價，即使休市亦同。中斷後不會代填示範價格。後台顯示最後成功批次的掛牌時間與幣別數，可補抓缺失的當期批次。已完成的批次不覆寫。
+正式預設 `RATES_SOURCE=mirror`，沿用原專案公開的 haotool/app@data JSON 同步來源；來源拒絕、過期或不可用時採臺銀直連。也可指定 `RATES_SOURCE=bot` 直接讀取；每小時整點一次，讀取[臺灣銀行牌告匯率](https://rate.bot.com.tw/xrt?Lang=zh-TW)的最新掛牌時間與現金買入欄。時間以臺北時區解析。19 種幣別須完整到齊，無價記為空值。來源回傳驗證頁、誤植欄位、過期或未來時間時，整批拒絕。掛牌超過兩小時會停止報價，即使休市亦同。中斷後不會代填示範價格。後台顯示最後成功批次的掛牌時間與幣別數，可補抓缺失的當期批次。已完成的批次不覆寫。
 
-看板留有「資料來源：臺灣銀行」及店家訂價說明，詳閱[臺銀引用說明](https://www.bot.com.tw/tw/footer/related-links/copyright-notice)。商用及收費前須核對授權範圍，行徽另行處理。若正式來源無法穩定提供資料或需要其他授權來源，將 `RATES_SOURCE` 明確切到 `json` 並設定 RATES_URL 與選用的 RATES_TOKEN。兩種模式互斥，臺銀直連不傳送供應商金鑰。下列為 JSON 來源契約。
+看板留有「資料來源：臺灣銀行」及店家訂價說明，詳閱[臺銀引用說明](https://www.bot.com.tw/tw/footer/related-links/copyright-notice)。商用及收費前須核對授權範圍，行徽另行處理。若正式來源無法穩定提供資料或需要其他授權來源，將 `RATES_SOURCE` 明確切到 `json` 並設定 RATES_URL 與選用的 RATES_TOKEN。三種模式互斥，公開來源及臺銀直連不傳送供應商金鑰。公開 JSON 必須提供 sourcePublishedAt、fetchedAt、原始現鈔買入字串與一致的 details 鏡像欄位。19 幣資料的歷史觀測獨立存入 cw.rate_observations；過期觀測不會進 cw.batches，不會解除停報，也不會改寫原始掛牌時間。下列為 JSON 來源契約。
 
 Worker 於每個 UTC 整點發起一次 HTTPS GET，不跟隨轉址。供應端須確認該資料可再提供店家使用，且為臺灣銀行每一單位外幣現金買入的新臺幣價格。observedAt 是供應端最近核實價格仍有效的 UTC 時間，不得為已失效舊檔重填時間。以下只示意格式，時間與價格均為假資料。
 

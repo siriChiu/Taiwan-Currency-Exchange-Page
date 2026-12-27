@@ -45,7 +45,7 @@
     }
   ],
   "vars": {
-    "RATES_SOURCE": "bot",
+    "RATES_SOURCE": "mirror",
     "BANK_EMBLEM": "disabled"
   }
 }

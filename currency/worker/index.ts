@@ -1,4 +1,5 @@
 import { fetchBankRates } from './bot'
+import { fetchMirror } from './mirror'
 import { forClaim, forView, issueChallenge, limit } from './pairing'
 import { ensure, Failure, feed, object, publication, registration, review, uuid } from './validation'
 
@@ -250,6 +251,25 @@ async function api(req: Request, env: Env) {
 }
 
 async function getRates(env: Env) {
+  if (env.RATES_SOURCE === 'mirror') {
+    let observation: Awaited<ReturnType<typeof fetchMirror>> | undefined
+    try {
+      observation = await fetchMirror(Date.now())
+    } catch {
+      // The mirror is an independent public data distribution, not an access bypass.
+    }
+    if (observation) {
+      // Archive the original bank posting; it can never make a stale rate live.
+      await rpc(env, 'observe_mirror', observation)
+      if (Date.parse(observation.observedAt) > Date.now() - 7200000) return feed(observation, Date.now())
+    }
+    try {
+      return feed(await fetchBankRates(Date.now()), Date.now())
+    } catch (error) {
+      if (observation) throw new Failure(503, 'mirror_stale')
+      throw error
+    }
+  }
   if (env.RATES_SOURCE === 'bot') return feed(await fetchBankRates(Date.now()), Date.now())
   ensure(!env.RATES_SOURCE || env.RATES_SOURCE === 'json', 503, 'not_configured')
   const headers = new Headers({ Accept: 'application/json' })

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import fs from 'node:fs'
+import { catalogRates } from '../src/rates.ts'
 import worker, { type Env } from '../worker/index.ts'
 
 const publicKey = 'sb_publishable_1234567890abcdef'
@@ -85,8 +86,8 @@ test(
       await pg.exec('set role anon')
       const set = (key: string) =>
         pg.query("select set_config('request.headers',$1,false)", [JSON.stringify({ 'x-cw-worker': key })])
-      const call = async (action = 'ready') =>
-        (await pg.query("select public.cw_worker($1,'{}','{}') as reply", [action])).rows[0].reply
+      const call = async (action = 'ready', payload: object = {}) =>
+        (await pg.query("select public.cw_worker($1,$2::jsonb,'{}') as reply", [action, JSON.stringify(payload)])).rows[0].reply
       await assert.rejects(pg.query('select * from cw.worker_keys'), /permission denied/)
       await assert.rejects(pg.query("select public.cw_dispatch('me','{}','{}')"), /permission denied/)
       assert.equal((await call()).error, 'unauthorized')
@@ -95,6 +96,23 @@ test(
       await set(env.CW_RPC_KEY!)
       assert.deepEqual((await call()).result, { accessMode: 'approval', fresh: false, admin: false })
       assert.equal((await call('me')).error, 'unauthorized')
+      const observation = {
+        bank: 'BOT', base: 'TWD',
+        observedAt: new Date(Date.now() - 86400000).toISOString(),
+        fetchedAt: new Date(Date.now() - 86390000).toISOString(),
+        cashBuy: Object.fromEntries(catalogRates.map(({ code }) => [code, code === 'ZAR' ? null : '1.23456'])),
+      }
+      assert.equal((await call('observe_mirror', { ...observation, cashBuy: { USD: '1.23456' } })).error, 'invalid')
+      assert.equal((await call('observe_mirror', observation)).result.ok, true)
+      assert.equal((await call('observe_mirror', observation)).result.ok, true)
+      assert.equal((await call('observe_mirror', { ...observation, cashBuy: { ...observation.cashBuy, USD: '2.00' } })).error, 'source_unavailable')
+      assert.equal((await call('feed_status')).error, 'unauthorized')
+      assert.equal((await call()).result.fresh, false)
+      await assert.rejects(pg.query('select * from cw.rate_observations'), /permission denied/)
+      await pg.exec('reset role')
+      assert.equal(Number((await pg.query('select count(*) from cw.rate_observations')).rows[0].count), 1)
+      assert.equal(Number((await pg.query('select count(*) from cw.batches')).rows[0].count), 0)
+      await pg.exec('set role anon')
       await pg.exec('reset role;delete from cw.worker_keys;set role anon')
       assert.equal((await call()).error, 'unauthorized')
       await pg.exec('set role authenticated')

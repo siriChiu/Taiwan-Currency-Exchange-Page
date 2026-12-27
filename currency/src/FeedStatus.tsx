@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { RefreshCw } from 'lucide-react'
 import { api } from './live'
 
-type Status = { observedAt: string | null; current: boolean; fresh: boolean; count: number }
+type Status = { observedAt: string | null; current: boolean; fresh: boolean; archived?: boolean; count: number }
 const formatter = new Intl.DateTimeFormat('zh-TW', {
   timeZone: 'Asia/Taipei',
   month: 'numeric',
@@ -36,10 +36,13 @@ export function FeedStatus() {
       set(await api<Status>('/admin/feed', 'POST', {}))
     } catch (e) {
       const msg = e instanceof Error ? e.message : ''
+      if (msg === 'mirror_stale') {
+        try { set(await api<Status>('/admin/feed')) } catch { /* keep prior status */ }
+      }
       warn(
         msg === 'rate_limited'
           ? '請稍後再試'
-          : msg === 'bank_stale'
+          : msg === 'bank_stale' || msg === 'mirror_stale'
             ? '臺銀掛牌已超過兩小時'
             : msg === 'bank_challenge'
               ? '來源要求驗證，未匯入行情'
@@ -59,7 +62,7 @@ export function FeedStatus() {
           <h2>臺銀現鈔買入</h2>
           <p className="muted">
             {status
-              ? (status.fresh ? '正常' : '暫停報價') +
+              ? (status.fresh ? '正常' : status.archived ? '已入庫 · 暫停報價' : '暫停報價') +
                 (stamp ? ' · 掛牌 ' + stamp + ' · ' + status.count + ' 種' : ' · 尚無行情')
               : '每小時更新'}
           </p>
