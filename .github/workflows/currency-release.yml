@@ -1,0 +1,84 @@
+name: Deploy Corewise Currency
+
+on:
+  push:
+    branches:
+      - release/currency
+
+permissions:
+  contents: read
+
+concurrency:
+  group: corewise-currency-production
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: currency
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: currency/package-lock.json
+      - run: npm ci
+      - run: npm run check:live
+      - run: npx --no-install playwright install --with-deps chromium
+      - run: npm run test:live-ui
+
+  deploy:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: currency
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: currency/package-lock.json
+      - run: npm ci
+      - name: Confirm production deployment target
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict'
+          import { readFileSync } from 'node:fs'
+          const config = JSON.parse(readFileSync('wrangler.jsonc', 'utf8'))
+          assert.equal(config.name, 'corewise-currency')
+          assert.equal(config.keep_vars, true)
+          assert.deepEqual(config.routes, [{pattern: 'currency.corewise.me', custom_domain: true}])
+          assert.equal(config.workers_dev, false)
+          NODE
+      - run: npm run build
+      - name: Deploy production Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::Configure CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID in repository Actions secrets."
+            exit 1
+          fi
+          npx --no-install wrangler deploy --config wrangler.jsonc
+      - name: Verify deployed assets and authentication boundary
+        run: |
+          asset=$(grep -oE '/assets/[^"]+\.js' dist/index.html | head -n 1)
+          test -n "$asset"
+          curl -fsS --retry 4 --retry-delay 3 "https://currency.corewise.me/admin" -o /tmp/currency-admin.html
+          grep -Fq "$asset" /tmp/currency-admin.html
+          curl -fsS --retry 4 --retry-delay 3 https://currency.corewise.me/api/config | \
+            node -e "const c=JSON.parse(require('fs').readFileSync(0,'utf8')); if(c.accessMode!=='approval'||!c.url||!c.key) process.exit(1)"
+          test "$(curl -sS -o /dev/null -w '%{http_code}' https://currency.corewise.me/api/admin/access)" = 401
