@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   ArrowRight,
   Check,
@@ -28,6 +28,8 @@ type AuthProps = {
   onDemoRegister?: (company: string, contact: string, email: string) => void
 }
 type Step = 'email' | 'password' | 'code' | 'admin-access' | 'new-password' | 'register' | 'totp'
+type EmailFlow = 'signup' | 'recovery' | 'admin-invite'
+const EMAIL_CODE_LENGTH = 8
 
 // The verification link can open a second tab. Save form data only while
 // waiting for the same browser to complete the PKCE exchange.
@@ -71,6 +73,10 @@ export function Auth(props: AuthProps) {
 function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps) {
   const signup = register && !admin
   const [step, advance] = useState<Step>(signup ? 'email' : 'password')
+  const [emailFlow, setEmailFlow] = useState<EmailFlow>(signup ? 'signup' : 'recovery')
+  const [resendAt, setResendAt] = useState(0)
+  const [resendSeconds, setResendSeconds] = useState(0)
+  const submitting = useRef(false)
   const [email, mail] = useState(''),
     [company, shop] = useState(''),
     [contact, person] = useState('')
@@ -121,11 +127,9 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
     password: admin
       ? t('限已授權的管理員使用。', 'Authorized administrators only.', '管理者専用です。')
       : t('管理收購價與店內螢幕。', 'Manage your rates and displays.', '買取レートと画面を管理します。'),
-    code: t(
-      '用同一瀏覽器開啟信中連結，或輸入驗證碼。',
-      'Open the email link in this browser or enter the code.',
-      '同じブラウザでメールのリンクを開くか、認証コードを入力してください。',
-    ),
+    code: emailFlow === 'recovery'
+      ? t('請輸入最新「密碼設定驗證碼」郵件的 8 位數。', 'Enter the 8 digits from the latest password setup email.', '最新のパスワード設定メールに記載の8桁を入力してください。')
+      : t('請輸入最新郵件的 8 位數驗證碼。', 'Enter the 8-digit code from your latest email.', '最新のメールの8桁のコードを入力してください。'),
     'admin-access': t(
       '正在確認管理員權限。不需再次輸入驗證碼。',
       'Checking administrator access. No new verification code is needed.',
@@ -153,6 +157,13 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
           '認証アプリの 6 桁のコードを入力してください。',
         ),
   }
+  useEffect(() => {
+    if (!resendAt) return
+    const tick = () => setResendSeconds(Math.max(0, Math.ceil((resendAt - Date.now()) / 1000)))
+    tick()
+    const timer = setInterval(tick, 1000)
+    return () => clearInterval(timer)
+  }, [resendAt])
   useEffect(() => {
     if (!live || !client || !['/signup', '/login', '/admin'].includes(location.pathname.replace(/\/$/, '')))
       return
@@ -266,9 +277,9 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
     code('')
     advance('totp')
   }
-  async function handle(event: FormEvent, recover = false) {
+  async function handle(event: FormEvent, recover = false, resend = false) {
     event.preventDefault()
-    if (busy) return
+    if (submitting.current || (resend && Date.now() < resendAt)) return
     const addr = email.trim().toLowerCase()
     warn('')
     if (step === 'email' && !admin && (!company.trim() || !contact.trim())) {
@@ -287,22 +298,28 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
       return
     }
     if (!client) return
+    submitting.current = true
     spin(true)
     try {
       const auth = client.auth
-      if (step === 'email' || recover) {
+      if (step === 'email' || recover || resend) {
         if (!addr) {
           warn(t('請先填寫 Email。', 'Enter your email first.', 'メールアドレスを入力してください。'))
           return
         }
-        const { error } = await auth.signInWithOtp({
-          email: addr,
-          options: {
-            shouldCreateUser: signup || admin,
-            emailRedirectTo: location.origin + (admin ? '/admin' : signup ? '/signup' : '/login'),
-          },
-        })
+        const flow = recover ? 'recovery' : emailFlow
+        const redirectTo = location.origin + (admin ? '/admin' : signup ? '/signup' : '/login')
+        // A password setup/reset for an existing account is a recovery
+        // challenge, not a registration or magic-link challenge. Supabase
+        // sends a distinct recovery email and verifies it with its matching
+        // recovery type. A new invited admin can still use email signup.
+        const { error } = flow === 'recovery'
+          ? await auth.resetPasswordForEmail(addr, { redirectTo })
+          : await auth.signInWithOtp({ email: addr, options: { shouldCreateUser: true, emailRedirectTo: redirectTo } })
         if (error) throw error
+        setEmailFlow(flow)
+        setResendAt(Date.now() + 60_000)
+        setResendSeconds(60)
         const pair =
           location.pathname === '/pair' && /^#[A-Z0-9]{12}$/.test(location.hash)
             ? location.hash.slice(1)
@@ -333,7 +350,9 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
         return
       }
       if (step === 'code') {
-        const { data, error } = await auth.verifyOtp({ email: addr, token: otp, type: 'email' })
+        const { data, error } = await auth.verifyOtp({
+          email: addr, token: otp, type: emailFlow === 'recovery' ? 'recovery' : 'email',
+        })
         if (error) throw error
         forgetPending()
         code('')
@@ -393,8 +412,12 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
             '通信に失敗しました。もう一度お試しください。',
           ),
         )
+      else if (resend)
+        warn(t('暫時無法寄送，請稍後重試。', 'Could not send another email. Please try again later.', '再送信できません。しばらくしてからお試しください。'))
+      else if (step === 'code')
+        warn(t('驗證碼未通過。請確認是最新郵件的 8 位數，或重新寄送。', 'Code not accepted. Check the 8 digits in the latest email or resend.', 'コードを確認できません。最新メールの8桁を確認するか、再送信してください。'))
       else if (verify)
-        warn(t('驗證碼錯誤或已過期。', 'Invalid or expired code.', 'コードが無効または期限切れです。'))
+        warn(t('驗證器代碼未通過，請輸入目前的 6 位數。', 'Authenticator code not accepted. Enter the current 6 digits.', '認証アプリの現在の6桁を入力してください。'))
       else if (login && !recover)
         warn(
           t(
@@ -420,6 +443,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
           ),
         )
     } finally {
+      submitting.current = false
       spin(false)
     }
   }
@@ -550,10 +574,9 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
                   required
                   inputMode="numeric"
                   autoComplete="one-time-code"
-                  pattern={step === 'totp' ? '[0-9]{6}' : '[0-9]{6,10}'}
-                  maxLength={step === 'totp' ? 6 : 10}
+                  pattern={step === 'totp' ? '[0-9]{6}' : `[0-9]{${EMAIL_CODE_LENGTH}}`}
                   value={otp}
-                  onChange={(e) => code(e.target.value.replace(/[^0-9]/g, ''))}
+                  onChange={(e) => code(e.target.value.replace(/[^0-9]/g, '').slice(0, step === 'totp' ? 6 : EMAIL_CODE_LENGTH))}
                 />
               </label>
             )}
@@ -584,6 +607,21 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
             {login && live && !admin && (
               <button type="button" className="btn ghost" disabled={busy} onClick={(e) => handle(e, true)}>
                 {t('忘記密碼？', 'Reset password', 'パスワードを忘れた場合')}
+              </button>
+            )}
+            {admin && live && step === 'email' && (
+              <button type="button" className="btn ghost" disabled={busy} onClick={() => {
+                warn('')
+                setEmailFlow(emailFlow === 'admin-invite' ? 'recovery' : 'admin-invite')
+              }}>
+                {emailFlow === 'admin-invite'
+                  ? t('已有帳號？設定密碼', 'Existing account? Set password', '既存アカウント？パスワード設定')
+                  : t('新管理員首次驗證', 'First verification for a new admin', '新規管理者の初回認証')}
+              </button>
+            )}
+            {step === 'code' && live && (
+              <button type="button" className="btn ghost" disabled={busy || resendSeconds > 0} onClick={(e) => handle(e, false, true)}>
+                {t('重新寄送', 'Resend code', 'コードを再送信')}{resendSeconds > 0 ? ` (${resendSeconds}s)` : ''}
               </button>
             )}
             {(verify || step === 'admin-access') && (

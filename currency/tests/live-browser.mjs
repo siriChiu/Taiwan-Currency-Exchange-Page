@@ -72,13 +72,16 @@ let fresh = true,
   registered = false,
   linkRequested = false,
   otpEmail = '',
-  adminLinkRequested = false,
+  otpType = 'email',
+  adminRecoveryRequested = false,
+  merchantRecoveryRequested = false,
   challenge = false,
   admins = 0,
   enrolls = 0,
   failAdminAccessOnce = false,
   emailVerifications = 0,
   authLogouts = 0
+const passwords = new Map()
 context.on('weberror', (e) => errors.push(e.error().message))
 await context.route('**/*', async (route) => {
   const req = route.request(),
@@ -136,25 +139,45 @@ await context.route('**/*', async (route) => {
       const data = req.postDataJSON()
       const redirect = new URL(url.searchParams.get('redirect_to'))
       otpEmail = data.email
-      if (redirect.pathname === '/admin') adminLinkRequested = data.create_user === true
+      otpType = 'email'
       linkRequested = Boolean(
         data.code_challenge && redirect.origin === app && redirect.pathname === '/signup',
       )
+      return response({})
+    }
+    if (path === '/auth/v1/recover') {
+      const data = req.postDataJSON()
+      const redirect = new URL(url.searchParams.get('redirect_to'))
+      otpEmail = data.email
+      otpType = 'recovery'
+      if (redirect.pathname === '/admin') adminRecoveryRequested = data.email === reviewer
+      if (redirect.pathname === '/login') merchantRecoveryRequested = data.email === owner
       return response({})
     }
     if (path === '/auth/v1/token') {
       const data = req.postDataJSON()
       if (url.searchParams.get('grant_type') === 'pkce' && !data.code_verifier)
         return response({ error: 'missing_verifier' }, 400)
+      if (url.searchParams.get('grant_type') === 'password' && passwords.get(data.email) !== data.password)
+        return response({ code: 'invalid_credentials', msg: 'Invalid login credentials' }, 400)
       user.email = data.email || owner
       return response(session())
     }
     if (path === '/auth/v1/verify') {
       emailVerifications++
+      const data = req.postDataJSON()
+      if (data.type !== otpType || !/^[0-9]{8}$/.test(data.token) || data.token === '00000000')
+        return response({ code: 'otp_expired', msg: 'Token has expired or is invalid' }, 403)
       user.email = otpEmail || owner
       return response(session())
     }
-    if (path === '/auth/v1/user') return response(user)
+    if (path === '/auth/v1/user') {
+      if (req.method() === 'PUT') {
+        const data = req.postDataJSON()
+        if (typeof data.password === 'string') passwords.set(user.email, data.password)
+      }
+      return response(user)
+    }
     if (path === '/auth/v1/logout') { authLogouts++; return route.fulfill({ status: 204, headers }) }
     if (path === '/auth/v1/factors') {
       enrolls++
@@ -177,9 +200,9 @@ await context.route('**/*', async (route) => {
 const p = await context.newPage()
 const button = (name) => p.getByRole('button', { name, exact: true })
 const heading = (name) => expect(p.locator('h1')).toHaveText(name)
-const login = async (email) => {
+const login = async (email, password = 'local-fixture') => {
   await p.getByLabel('Email').fill(email)
-  await p.locator('input[type=password]').fill('local-fixture')
+  await p.locator('input[type=password]').fill(password)
   await button('登入').click()
 }
 const noBilling = async () =>
@@ -238,7 +261,8 @@ try {
   await p.getByLabel('Email').fill(owner)
   await button('忘記密碼？').click()
   await heading('驗證電子郵件')
-  await p.getByLabel('驗證碼').fill('101010')
+  assert(merchantRecoveryRequested)
+  await p.getByLabel('驗證碼').fill('10101010')
   await button('驗證信箱').click()
   await heading('設定登入密碼')
   await p.locator('input[type=password]').fill('local-fixture-updated')
@@ -246,7 +270,7 @@ try {
   await expect(p.getByRole('dialog').locator('.pair-code')).toHaveValue('ABCD EFGH IJKL')
   await noBilling()
   await p.goto(app + '/admin')
-  await login(owner)
+  await login(owner, 'local-fixture-updated')
   await expect(p.getByRole('alert')).toContainText('沒有管理權限')
   assert.equal(enrolls, 0)
   assert.equal(admins, 0)
@@ -256,7 +280,12 @@ try {
   await p.getByLabel('Email').fill(reviewer)
   await button('寄送驗證信').click()
   await heading('驗證電子郵件')
-  assert(adminLinkRequested)
+  assert(adminRecoveryRequested)
+  await expect(p.locator('main')).toContainText('密碼設定驗證碼')
+  await p.getByLabel('驗證碼').fill('00000000')
+  await button('驗證信箱').click()
+  await expect(p.getByRole('alert')).toContainText('驗證碼未通過')
+  await heading('驗證電子郵件')
   failAdminAccessOnce = true
   const beforeVerify = emailVerifications, beforeLogout = authLogouts
   await p.getByLabel('驗證碼').fill('12345678')
@@ -274,6 +303,7 @@ try {
   await p.locator('input[type=password]').fill('local-fixture-admin')
   await button('更新密碼').click()
   await heading('設定驗證器')
+  assert.equal(passwords.get(reviewer), 'local-fixture-admin')
   await expect(p.locator('.au-enroll img')).toBeVisible()
   assert.equal(enrolls, 1)
   assert.equal(admins, 0)
@@ -289,7 +319,7 @@ try {
   challenge = false
   user.factors = [{ id: 'mock-factor', factor_type: 'totp', status: 'verified' }]
   await p.goto(app + '/admin')
-  await login(reviewer)
+  await login(reviewer, 'local-fixture-admin')
   await heading('雙重驗證')
   await expect(p.locator('.au-enroll')).toHaveCount(0)
   assert.equal(admins, 1)
