@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   ArrowRight,
   Check,
+  Copy,
+  Plus,
   Eye,
   EyeOff,
   Info,
@@ -39,6 +41,7 @@ type PendingEmail = {
   company: string
   contact: string
   signup: boolean
+  invited?: boolean
   admin?: boolean
   until: number
   pair: string
@@ -72,6 +75,7 @@ export function Auth(props: AuthProps) {
 
 function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps) {
   const signup = register && !admin
+  const [invited, setInvited] = useState(live && signup && new URLSearchParams(location.search).get('invite') === '1')
   const [step, advance] = useState<Step>(signup ? 'email' : 'password')
   const [emailFlow, setEmailFlow] = useState<EmailFlow>(signup ? 'signup' : 'recovery')
   const [resendAt, setResendAt] = useState(0)
@@ -93,14 +97,14 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
     verify = step === 'code' || step === 'totp'
   const missing = live && !client
   const text = {
-    email: admin ? t('管理員驗證信箱', 'Verify admin email', '管理者メール認証') : t('註冊商家', 'Create your account', '店舗登録'),
+    email: admin ? t('管理員驗證信箱', 'Verify admin email', '管理者メール認証') : invited ? t('啟用商家帳號', 'Activate your account', '店舗アカウントの有効化') : t('註冊商家', 'Create your account', '店舗登録'),
     password: admin
       ? t('管理員登入', 'Admin sign in', '管理者ログイン')
       : t('登入商家帳號', 'Merchant sign in', '店舗ログイン'),
     code: t('驗證電子郵件', 'Verify your email', 'メールアドレスの確認'),
     'admin-access': t('信箱已驗證', 'Email verified', 'メール認証完了'),
     'new-password': t('設定登入密碼', 'Create your password', 'パスワードを設定'),
-    register: t('完成商家申請', 'Complete registration', '登録申請の完了'),
+    register: invited ? t('完成帳號啟用', 'Activate account', 'アカウントを有効化') : t('完成商家申請', 'Complete registration', '登録申請の完了'),
     totp: t('雙重驗證', 'Two-factor verification', '二要素認証'),
   }
   const action = {
@@ -113,13 +117,13 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
     code: t('驗證信箱', 'Verify email', '認証する'),
     'admin-access': t('重試權限檢查', 'Retry access check', '権限確認を再試行'),
     'new-password': signup
-      ? t('設定密碼並送審', 'Set password and submit', 'パスワードを設定して申請')
+      ? invited ? t('設定密碼並啟用', 'Set password and activate', 'パスワードを設定して有効化') : t('設定密碼並送審', 'Set password and submit', 'パスワードを設定して申請')
       : t('更新密碼', 'Update password', 'パスワードを変更'),
     register: t('重新提交', 'Retry registration', '申請を再送信'),
     totp: t('驗證並登入', 'Verify and sign in', '認証してログイン'),
   }
   const message = {
-    email: admin ? t('使用已授權的 Email。', 'Use your authorized email.', '許可されたメールアドレスを使用してください。') : t(
+    email: admin ? t('使用已授權的 Email。', 'Use your authorized email.', '許可されたメールアドレスを使用してください。') : invited ? t('輸入平台邀請的 Email。', 'Enter the email invited by the platform.', '招待されたメールアドレスを入力してください。') : t(
       '僅需三項資料。驗證信箱後再設定密碼。',
       'Verify your email before creating a password.',
       'メール認証後にパスワードを設定します。',
@@ -195,6 +199,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
         mail(form.email)
         shop(form.company)
         person(form.contact)
+        setInvited(signup && Boolean(form.invited))
         if (!signup && /^[A-Z0-9]{12}$/.test(form.pair)) restorePair(form.pair)
         forgetPending()
         if (admin) await finishAdminEmail(auth, data.session?.access_token)
@@ -282,7 +287,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
     if (submitting.current || (resend && Date.now() < resendAt)) return
     const addr = email.trim().toLowerCase()
     warn('')
-    if (step === 'email' && !admin && (!company.trim() || !contact.trim())) {
+    if (step === 'email' && !admin && !invited && (!company.trim() || !contact.trim())) {
       warn(
         t(
           '請輸入公司名稱及聯絡人。',
@@ -330,6 +335,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
             JSON.stringify({
               email: addr,
               signup,
+              invited,
               admin,
               company: company.trim(),
               contact: contact.trim(),
@@ -382,7 +388,8 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
         advance('register')
       }
       if (step === 'register' || setPass) {
-        await api('/register', 'POST', { company: company.trim(), contact: contact.trim(), email: addr })
+        if (invited) await api('/register/invited', 'POST', {})
+        else await api('/register', 'POST', { company: company.trim(), contact: contact.trim(), email: addr })
         done()
         return
       }
@@ -412,6 +419,8 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
             '通信に失敗しました。もう一度お試しください。',
           ),
         )
+      else if (ex instanceof Error && ex.message === 'not_invited')
+        warn(t('找不到此 Email 的商家邀請，請聯絡平台管理員。', 'No invitation for this email. Contact the platform administrator.', 'このメールへの招待がありません。管理者にお問い合わせください。'))
       else if (resend)
         warn(t('暫時無法寄送，請稍後重試。', 'Could not send another email. Please try again later.', '再送信できません。しばらくしてからお試しください。'))
       else if (step === 'code')
@@ -484,7 +493,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
         )}
         {!missing && (
           <form onSubmit={handle} aria-busy={busy}>
-            {step === 'email' && !admin && (
+            {step === 'email' && !admin && !invited && (
               <>
                 <label>
                   {t('公司名稱', 'Company name', '会社名')}
@@ -595,6 +604,11 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
                 </>
               )}
             </button>
+            {signup && live && step === 'email' && (
+              <button type="button" className="btn ghost" disabled={busy} onClick={() => { warn(''); setInvited(!invited) }}>
+                {invited ? t('一般商家註冊', 'Standard registration', '通常の店舗登録') : t('已有平台邀請？啟用帳號', 'Invited? Activate account', '招待済み？アカウントを有効化')}
+              </button>
+            )}
             {login && live && admin && (
               <button type="button" className="btn ghost" disabled={busy} onClick={() => {
                 warn('')
@@ -662,7 +676,16 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
 }
 
 type AdminProps = Pick<AuthProps, 't' | 'go'>
+type MerchantInvitation = { company: string; contact: string; email: string; limit: number }
+const blankInvitation = (): MerchantInvitation => ({ company: '', contact: '', email: '', limit: 5 })
+
 export function LiveAdmin({ t, go }: AdminProps) {
+  const [invites, setInvites] = useState<MerchantInvitation[]>([])
+  const [adding, setAdding] = useState(false)
+  const [draft, setDraft] = useState<MerchantInvitation>(blankInvitation)
+  const [cancelEmail, setCancelEmail] = useState('')
+  const activationLink = location.origin + '/signup?invite=1'
+
   const [list, setList] = useState<Store[]>([])
   const [query, search] = useState('')
   const [message, show] = useState('')
@@ -680,10 +703,12 @@ export function LiveAdmin({ t, go }: AdminProps) {
     if (['unauthorized', 'forbidden', 'mfa_required', 'unverified'].includes(code)) {
       deny(true)
       setList([])
+      setInvites([])
+      setAdding(false)
       pick(null)
       fail('需要平台管理員與有效的雙重驗證。請重新登入。')
     } else if (code === 'not_configured') fail('請檢查 Supabase 連線設定')
-    else if (code === 'conflict') fail('資料已更新，請重新整理後再試。')
+    else if (code === 'conflict') fail('此 Email 已有商家或邀請，或資料已變更。請重新整理後確認。')
     else if (code === 'device_limit') fail('請先解除部分螢幕綁定，至少需保留一個管理名額。')
     else if (code === 'invalid') fail('請核對公司與裝置上限。')
     else fail('暫時無法連線，請檢查網路與後端服務。')
@@ -695,11 +720,13 @@ export function LiveAdmin({ t, go }: AdminProps) {
     show('')
     pick(null)
     setList([])
-    api<Store[]>('/admin/companies')
-      .then((data) => {
+    setInvites([])
+    Promise.all([api<Store[]>('/admin/companies'), api<MerchantInvitation[]>('/admin/invitations')])
+      .then(([data, invitations]) => {
         if (!active) return
-        if (!Array.isArray(data)) throw Error('service_error')
+        if (!Array.isArray(data) || !Array.isArray(invitations)) throw Error('service_error')
         setList(data)
+        setInvites(invitations)
         deny(false)
       })
       .catch((e) => {
@@ -715,6 +742,46 @@ export function LiveAdmin({ t, go }: AdminProps) {
   const visible = list.filter((s) =>
     [s.company, s.email, s.contact].some((v) => v.toLowerCase().includes(query.toLowerCase().trim())),
   )
+  const filteredInvites = invites.filter((s) =>
+    [s.company, s.email, s.contact].some((v) => v.toLowerCase().includes(query.toLowerCase().trim())),
+  )
+  async function createMerchant(event: FormEvent) {
+    event.preventDefault()
+    if (busy || !Number.isInteger(draft.limit) || draft.limit < 1 || draft.limit > 100) return
+    pending(true)
+    fail('')
+    show('')
+    try {
+      const created = await api<MerchantInvitation>('/admin/invitations', 'POST', draft)
+      setInvites((rows) => [created, ...rows])
+      show('已核准 ' + created.company + '，請提供啟用連結給商家。')
+      setAdding(false)
+      setDraft(blankInvitation())
+      search('')
+    } catch (e) { onError(e) }
+    finally { pending(false) }
+  }
+  async function copyActivation() {
+    try {
+      await navigator.clipboard.writeText(activationLink)
+      show('已複製商家啟用連結。')
+    } catch {
+      show('請複製啟用網址：' + activationLink)
+    }
+  }
+  async function cancelInvitation(email: string) {
+    if (busy) return
+    pending(true)
+    fail('')
+    show('')
+    try {
+      await api('/admin/invitations', 'DELETE', { email })
+      setInvites((rows) => rows.filter((row) => row.email !== email))
+      setCancelEmail('')
+      show('已取消商家邀請。')
+    } catch (e) { onError(e) }
+    finally { pending(false) }
+  }
   async function commit() {
     if (!selected || !valid || busy) return
     pending(true)
@@ -776,11 +843,17 @@ export function LiveAdmin({ t, go }: AdminProps) {
         <div className="panel au-list">
           <div className="au-summary">
             <div>
-              <h2>商家審核</h2>
+              <h2>商家管理</h2>
               <p className="muted">
-                {list.length} 家公司 · {list.filter((c) => !c.approved).length} 家未核准
+                {list.length} 家公司 · {list.filter((c) => !c.approved).length} 家未核准 · {invites.length} 家待啟用
               </p>
             </div>
+            <button className="btn primary au-add" disabled={busy} onClick={() => {
+              setAdding(!adding)
+              setDraft(blankInvitation())
+              fail('')
+              show('')
+            }}><Plus size={19} /> 新增商家</button>
             <label>
               <Search size={16} />
               <input
@@ -793,6 +866,20 @@ export function LiveAdmin({ t, go }: AdminProps) {
               />
             </label>
           </div>
+          {adding && (
+            <form className="au-create" onSubmit={createMerchant}>
+              <h3>新增並核准商家</h3>
+              <label>公司名稱<input className="field" required maxLength={80} value={draft.company} onChange={(e) => setDraft({ ...draft, company: e.target.value })} /></label>
+              <label>聯絡人<input className="field" required maxLength={80} value={draft.contact} onChange={(e) => setDraft({ ...draft, contact: e.target.value })} /></label>
+              <label>Email<input className="field" type="email" required maxLength={254} autoCapitalize="none" value={draft.email} onChange={(e) => setDraft({ ...draft, email: e.target.value })} /></label>
+              <label>裝置上限（含管理裝置）<input className="field" type="number" min={1} max={100} required value={draft.limit || ''} onChange={(e) => setDraft({ ...draft, limit: Number(e.target.value) })} /></label>
+              <p className="muted">建立後直接核准。商家以 Email 驗證、設定密碼即可使用。</p>
+              <div className="actions">
+                <button className="btn" type="button" disabled={busy} onClick={() => setAdding(false)}>取消</button>
+                <button className="btn primary" type="submit" disabled={busy}><Check size={16} /> 建立並核准</button>
+              </div>
+            </form>
+          )}
           {busy && (
             <div role="status">
               <LoaderCircle className="au-busy" size={19} /> 更新中
@@ -808,7 +895,29 @@ export function LiveAdmin({ t, go }: AdminProps) {
               {error}
             </p>
           )}
-          {!busy && !error && visible.length === 0 && <p className="muted">沒有符合條件的公司。</p>}
+          {!busy && !error && visible.length === 0 && filteredInvites.length === 0 && <p className="muted">沒有符合條件的公司。</p>}
+          {filteredInvites.map((c) => (
+            <div key={'invite:' + c.email} className="au-item">
+              <div className="au-summary">
+                <div>
+                  <strong>{c.company}</strong>
+                  <p className="muted">{c.contact} · {c.email}</p>
+                  <p className="accent">已核准 · 待啟用 · 上限 {c.limit} 台</p>
+                </div>
+                <div className="actions au-invite-actions">
+                  <button className="btn" onClick={copyActivation}><Copy size={16} /> 複製啟用連結</button>
+                  <button className="btn ghost" disabled={busy} onClick={() => setCancelEmail(c.email)}>取消邀請</button>
+                </div>
+              </div>
+              {cancelEmail === c.email && <div className="au-edit">
+                <p>取消後，此商家不會自動核准。</p>
+                <div className="actions">
+                  <button className="btn" disabled={busy} onClick={() => setCancelEmail('')}>返回</button>
+                  <button className="btn" disabled={busy} onClick={() => cancelInvitation(c.email)}>確認取消邀請</button>
+                </div>
+              </div>}
+            </div>
+          ))}
           {visible.map((c) => (
             <div key={c.email} className="au-item">
               <div className="au-summary">

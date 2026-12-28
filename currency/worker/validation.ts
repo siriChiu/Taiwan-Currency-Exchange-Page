@@ -101,6 +101,14 @@ export function registration(body: Record<string, unknown>, authenticatedEmail: 
   return { company, contact, email, pub: { rates, look } }
 }
 
+export function merchantInvitation(body: Record<string, unknown>) {
+  const email = label(body.email, 254).toLowerCase()
+  ensure(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+  const limit = body.limit
+  ensure(typeof limit === 'number' && Number.isInteger(limit) && limit >= 1 && limit <= 100)
+  return { company: label(body.company, 80), contact: label(body.contact, 80), email, limit }
+}
+
 export function review(body: Record<string, unknown>, email: string) {
   const { approved, limit, emblemAllowed } = body
   ensure(approved !== undefined || limit !== undefined || emblemAllowed !== undefined)

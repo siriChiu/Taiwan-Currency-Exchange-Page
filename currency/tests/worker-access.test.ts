@@ -63,6 +63,7 @@ test('AAL1 can check allowlist only. Worker constructs a new independent RPC req
   })
   assert.deepEqual(await (await worker.fetch(req('admin/access'), env)).json(), { allowed: true })
   assert.equal((await worker.fetch(req('admin/companies'), env)).status, 403)
+  assert.equal((await worker.fetch(req('admin/invitations'), env)).status, 403)
   assert.equal(calls, 1)
 })
 
@@ -146,3 +147,27 @@ test(
     }
   },
 )
+
+test('Merchant invitation mutation requires verified AAL2, validates cap and strips spoofed fields', async (t) => {
+  const actor = crypto.randomUUID(), sid = crypto.randomUUID(), device = crypto.randomUUID()
+  const claims = Buffer.from(JSON.stringify({ sub:actor, session_id:sid, aal:'aal2',role:'authenticated' })).toString('base64url')
+  const req = (payload: object) => request('admin/invitations', { method:'POST', headers: {
+    Authorization:'Bearer header.'+claims+'.sig','X-Device-Id':device,'Content-Type':'application/json'
+  }, body:JSON.stringify(payload) })
+  let calls = 0
+  t.mock.method(globalThis,'fetch',async (url:string,opts:RequestInit) => {
+    if (url.endsWith('/auth/v1/user')) return Response.json({id:actor,email:'admin@example.test',email_confirmed_at:'2026-01-01'})
+    calls++
+    const body = JSON.parse(String(opts.body))
+    assert.equal(body.action,'merchant_invite_create')
+    assert.equal(body.identity.mfa,true)
+    assert.deepEqual(body.payload,{company:'測試店',contact:'聯絡人',email:'shop@example.test',limit:3})
+    return Response.json({result:body.payload})
+  })
+  const invite = {company:'測試店',contact:'聯絡人',email:'SHOP@EXAMPLE.TEST',limit:3,approved:false,actor:'fake'}
+  assert.equal((await worker.fetch(req({...invite,limit:101}),env)).status,400)
+  assert.equal((await worker.fetch(req({...invite,email:'not-an-email'}),env)).status,400)
+  assert.equal(calls,0)
+  assert.equal((await worker.fetch(req(invite),env)).status,200)
+  assert.equal(calls,1)
+})

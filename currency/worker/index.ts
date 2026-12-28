@@ -1,7 +1,7 @@
 import { fetchBankRates } from './bot'
 import { fetchMirror } from './mirror'
 import { forClaim, forView, issueChallenge, limit } from './pairing'
-import { ensure, Failure, feed, object, publication, registration, review, uuid } from './validation'
+import { ensure, Failure, feed, object, publication, registration, merchantInvitation, review, uuid } from './validation'
 
 export interface Env {
   ASSETS: Fetcher
@@ -151,6 +151,7 @@ async function rpc(env: Env, action: string, input: object, identity?: object) {
     const errors: Record<string, number> = {
       unauthorized: 401,
       not_registered: 404,
+      not_invited: 404,
       device_limit: 409,
       forbidden: 403,
       emblem_disabled: 403,
@@ -237,6 +238,11 @@ async function api(req: Request, env: Env) {
       return call('logout')
     case 'POST /api/register':
       return call('register', registration(await body(), id.email))
+    case 'POST /api/register/invited':
+      await body(1024)
+      // The database uses the invitation bound to the verified email and
+      // replaces these server-generated defaults with the approved company.
+      return call('register_invited', registration({ company: '商家', contact: '商家', email: id.email }, id.email))
     case 'GET /api/admin/access':
       return call('admin_check')
     case 'PUT /api/publication':
@@ -254,6 +260,11 @@ async function api(req: Request, env: Env) {
         await syncRates(env, Date.now())
         return call('feed_status')
       }
+    }
+    if (url.pathname === '/api/admin/invitations') {
+      if (req.method === 'GET') return call('merchant_invites_list')
+      if (req.method === 'POST') return call('merchant_invite_create', merchantInvitation(await body(4096)))
+      if (req.method === 'DELETE') return call('merchant_invite_cancel', { email: (await body(1024)).email })
     }
     if (req.method === 'GET' && url.pathname === '/api/admin/companies') return call('list')
     const match = url.pathname.match(/^\/api\/admin\/companies\/([^/]+)$/)

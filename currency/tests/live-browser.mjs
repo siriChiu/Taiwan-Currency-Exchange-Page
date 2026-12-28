@@ -82,6 +82,7 @@ let fresh = true,
   emailVerifications = 0,
   authLogouts = 0
 const passwords = new Map()
+const invitations = []
 context.on('weberror', (e) => errors.push(e.error().message))
 await context.route('**/*', async (route) => {
   const req = route.request(),
@@ -104,6 +105,13 @@ await context.route('**/*', async (route) => {
   if (url.origin === app) {
     if (path === '/api/config')
       return response({ url: auth, key: 'sb_publishable_example', accessMode: 'approval' })
+    if (path === '/api/register/invited') {
+      const index = invitations.findIndex((i) => i.email === user.email)
+      if (index < 0) return response({error:'not_invited'},404)
+      const invitation = invitations.splice(index,1)[0]
+      Object.assign(store, invitation, {approved:true})
+      return response(store)
+    }
     if (path === '/api/register') {
       const data = req.postDataJSON()
       registered = data.email === owner && data.company === store.company && data.contact === store.contact
@@ -129,6 +137,19 @@ await context.route('**/*', async (route) => {
     }
     if (path === '/api/admin/feed')
       return response({ observedAt: null, fresh: false, current: false, count: 0 })
+    if (path === '/api/admin/invitations') {
+      if (!challenge) return response({ error: 'mfa_required' }, 403)
+      if (req.method() === 'POST') {
+        const invitation = req.postDataJSON()
+        invitations.push(invitation)
+        return response(invitation)
+      }
+      if (req.method() === 'DELETE') {
+        invitations.splice(invitations.findIndex((i) => i.email === req.postDataJSON().email), 1)
+        return response({ok:true})
+      }
+      return response(invitations)
+    }
     if (path === '/api/admin/companies') {
       admins++
       return challenge ? response([store]) : response({ error: 'mfa_required' }, 403)
@@ -313,6 +334,19 @@ try {
   await expect(p.locator('body')).toContainText(store.company)
   assert.equal(admins, 1)
   await expect(button('立即更新')).toBeEnabled()
+  await button('新增商家').click()
+  await p.getByLabel('公司名稱').fill('新商家')
+  await p.getByLabel('聯絡人').fill('測試聯絡人')
+  await p.getByLabel('Email', {exact:true}).fill('invite@example.test')
+  await p.getByLabel('裝置上限（含管理裝置）').fill('8')
+  await button('建立並核准').click()
+  await expect(p.locator('.au-item').filter({hasText:'新商家'})).toContainText('已核准 · 待啟用 · 上限 8 台')
+  assert.equal(invitations.length,1)
+  assert.equal(invitations[0].limit,8)
+  await button('取消邀請').click()
+  await button('確認取消邀請').click()
+  await expect(p.locator('.au-item').filter({hasText:'新商家'})).toHaveCount(0)
+  assert.equal(invitations.length,0)
   await noBilling()
   await button('登出').click()
   await heading('登入商家帳號')
@@ -328,6 +362,30 @@ try {
   await button('驗證並登入').click()
   await expect(p.locator('body')).toContainText(store.company)
   assert.equal(admins, 2)
+  await button('新增商家').click()
+  await p.getByLabel('公司名稱').fill('受邀商家')
+  await p.getByLabel('聯絡人').fill('林小姐')
+  await p.getByLabel('Email', {exact:true}).fill('invite@example.test')
+  await p.getByLabel('裝置上限（含管理裝置）').fill('9')
+  await button('建立並核准').click()
+  await expect(p.locator('body')).toContainText('已核准 · 待啟用 · 上限 9 台')
+  await button('登出').click()
+  await heading('登入商家帳號')
+  await p.goto(app + '/signup?invite=1')
+  await heading('啟用商家帳號')
+  await expect(p.getByLabel('公司名稱')).toHaveCount(0)
+  await p.getByLabel('Email').fill('invite@example.test')
+  await button('寄送驗證信').click()
+  await heading('驗證電子郵件')
+  await p.getByLabel('驗證碼').fill('12345678')
+  await button('驗證信箱').click()
+  await heading('設定登入密碼')
+  await p.locator('input[type=password]').fill('merchant-fixture-pass')
+  await button('設定密碼並啟用').click()
+  await expect.poll(() => invitations.length).toBe(0)
+  assert.equal(passwords.get('invite@example.test'),'merchant-fixture-pass')
+  assert.equal(store.limit,9)
+  assert.equal(store.approved,true)
   assert.deepEqual(errors, [])
   console.log(
     'Live UI with mocked HTTP: PKCE signup, email OTP recovery, review, missing rates, first setup, autosave, pairing, first admin email setup, admin MFA and no subscriptions passed.',
