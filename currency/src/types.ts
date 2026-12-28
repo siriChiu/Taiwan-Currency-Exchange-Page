@@ -1,4 +1,7 @@
 export type Lang = 'zh' | 'en' | 'ja'
+export type AdminRole = 'super_admin' | 'admin' | 'viewer'
+export type AdminPermission = { role: AdminRole; email: string }
+export type AdminMember = AdminPermission & { status: 'active' | 'pending'; self: boolean }
 export type Text = (zh: string, en: string, ja: string) => string
 export type Rate = {
   code: string

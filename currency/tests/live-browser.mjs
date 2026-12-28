@@ -83,6 +83,11 @@ let fresh = true,
   authLogouts = 0
 const passwords = new Map()
 const invitations = []
+let adminRole = 'super_admin'
+const adminMembers = [
+  {email:reviewer,role:'super_admin',status:'active',self:true},
+  {email:'existing-admin@example.test',role:'admin',status:'active',self:false},
+]
 const appearancePosts = []
 const firstBannerVersion = crypto.randomUUID()
 let bannerVersion = null, bannerImage = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZ1sAAAAASUVORK5CYII=','base64')
@@ -166,6 +171,21 @@ await context.route('**/*', async (route) => {
     }
     if (path === '/api/admin/feed')
       return response({ observedAt: null, fresh: false, current: false, count: 0 })
+    if (path === '/api/admin/permissions')
+      return challenge ? response({role:adminRole,email:reviewer}) : response({error:'mfa_required'},403)
+    if (path === '/api/admin/members') {
+      if (!challenge || adminRole !== 'super_admin') return response({error:'forbidden'},403)
+      if (req.method() === 'GET') return response(adminMembers)
+      const data = req.postDataJSON()
+      if (req.method() === 'POST') adminMembers.push({email:data.email,role:data.role,status:'pending',self:false})
+      if (req.method() === 'PATCH') {
+        const row=adminMembers.find(r=>r.email===data.email)
+        assert.equal(row.role,data.expectedRole)
+        row.role=data.role
+      }
+      if (req.method() === 'DELETE') adminMembers.splice(adminMembers.findIndex(r=>r.email===data.email),1)
+      return response({ok:true})
+    }
     if (path === '/api/admin/invitations') {
       if (!challenge) return response({ error: 'mfa_required' }, 403)
       if (req.method() === 'POST') {
@@ -391,6 +411,27 @@ try {
   await heading('平台管理中心')
   await expect(p.locator('body')).toContainText(store.company)
   assert.equal(admins, 1)
+  const management = p.getByRole('region',{name:'管理員管理'})
+  await expect(management).toContainText('2 位管理員')
+  await management.getByRole('button',{name:'新增管理員'}).click()
+  await management.getByLabel('管理員 Email').fill('new-admin@example.test')
+  await management.getByLabel('管理員權限').selectOption('viewer')
+  await management.getByRole('button',{name:'建立邀請'}).click()
+  const newAdmin=management.locator('.au-item').filter({hasText:'new-admin@example.test'})
+  await expect(newAdmin).toContainText('唯讀管理員')
+  await expect(newAdmin).toContainText('待啟用')
+  await newAdmin.getByRole('button',{name:'設定權限'}).click()
+  await newAdmin.getByLabel('新權限').selectOption('admin')
+  await newAdmin.getByRole('button',{name:'確認變更權限'}).click()
+  await expect(newAdmin).toContainText('一般管理員')
+  await newAdmin.getByRole('button',{name:'取消邀請'}).click()
+  await newAdmin.getByRole('button',{name:'確認取消邀請'}).click()
+  await expect(newAdmin).toHaveCount(0)
+  const existingAdmin=management.locator('.au-item').filter({hasText:'existing-admin@example.test'})
+  await existingAdmin.getByRole('button',{name:'移除',exact:true}).click()
+  await existingAdmin.getByRole('button',{name:'確認移除管理員'}).click()
+  await expect(existingAdmin).toHaveCount(0)
+  await expect(management.locator('.au-item').filter({hasText:reviewer}).getByRole('button')).toHaveCount(0)
   await expect(button('立即更新')).toBeEnabled()
   const png = await p.evaluate(() => {
     const canvas = document.createElement('canvas')
@@ -444,6 +485,13 @@ try {
   await p.getByLabel('裝置上限（含管理裝置）').fill('9')
   await button('建立並核准').click()
   await expect(p.locator('body')).toContainText('已核准 · 待啟用 · 上限 9 台')
+  adminRole = 'viewer'
+  await p.getByRole('button',{name:'重新整理',exact:true}).click()
+  await expect(p.locator('.au-current-role')).toContainText('唯讀管理員')
+  await expect(p.getByRole('region',{name:'管理員管理'})).toHaveCount(0)
+  await expect(button('新增商家')).toHaveCount(0)
+  await expect(button('立即更新')).toHaveCount(0)
+  await expect(button('上傳圖片')).toHaveCount(0)
   await button('登出').click()
   await heading('登入商家帳號')
   await p.goto(app + '/signup?invite=1')

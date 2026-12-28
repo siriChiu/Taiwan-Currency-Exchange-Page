@@ -11,7 +11,7 @@ const formatter = new Intl.DateTimeFormat('zh-TW', {
   minute: '2-digit',
   hourCycle: 'h23',
 })
-export function FeedStatus() {
+export function FeedStatus({ readOnly = false }: { readOnly?: boolean }) {
   const [status, set] = useState<Status | null>(null)
   const [busy, wait] = useState(false)
   const [error, warn] = useState('')
@@ -29,7 +29,7 @@ export function FeedStatus() {
     }
   }, [])
   async function sync() {
-    if (busy) return
+    if (busy || readOnly) return
     wait(true)
     warn('')
     try {
@@ -72,10 +72,10 @@ export function FeedStatus() {
             </p>
           )}
         </div>
-        <button className="btn" disabled={busy || status?.current || !status} onClick={sync}>
+        {!readOnly && <button className="btn" disabled={busy || status?.current || !status} onClick={sync}>
           <RefreshCw size={17} className={busy ? 'au-busy' : ''} />
           {busy ? '更新中' : status?.current ? '本時段已更新' : '立即更新'}
-        </button>
+        </button>}
       </div>
     </section>
   )

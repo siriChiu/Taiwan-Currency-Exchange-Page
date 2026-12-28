@@ -1,7 +1,7 @@
 import { fetchBankRates } from './bot'
 import { fetchMirror } from './mirror'
 import { forClaim, forView, issueChallenge, limit } from './pairing'
-import { ensure, Failure, feed, object, publication, registration, merchantInvitation, review, uuid, appearanceChange, bannerUpload } from './validation'
+import { ensure, Failure, feed, object, publication, registration, merchantInvitation, review, uuid, appearanceChange, bannerUpload, adminMember } from './validation'
 
 export interface Env {
   ASSETS: Fetcher
@@ -158,6 +158,8 @@ async function rpc(env: Env, action: string, input: object, identity?: object) {
       not_approved: 403,
       expired: action.startsWith('pair_') ? 410 : 403,
       conflict: 409,
+      self_admin: 409,
+      last_super_admin: 409,
       invalid: 400,
       source_unavailable: 503,
       mfa_required: 403,
@@ -255,6 +257,7 @@ async function api(req: Request, env: Env) {
       // replaces these server-generated defaults with the approved company.
       return call('register_invited', registration({ company: '商家', contact: '商家', email: id.email }, id.email))
     case 'GET /api/admin/access':
+      ensure(env.CW_RPC_KEY, 503, 'not_configured')
       return call('admin_check')
     case 'PUT /api/publication':
       return call('publish', publication(await body(), true))
@@ -263,6 +266,14 @@ async function api(req: Request, env: Env) {
   }
   if (url.pathname.startsWith('/api/admin/')) {
     ensure(id.mfa, 403, 'mfa_required')
+    ensure(env.CW_RPC_KEY, 503, 'not_configured')
+    if (url.pathname === '/api/admin/permissions' && req.method === 'GET') return call('admin_permissions')
+    if (url.pathname === '/api/admin/members') {
+      if (req.method === 'GET') return call('admin_members')
+      if (req.method === 'POST') return call('admin_invite', adminMember(await body(4096), 'invite'))
+      if (req.method === 'PATCH') return call('admin_role', adminMember(await body(4096), 'role'))
+      if (req.method === 'DELETE') return call('admin_remove', adminMember(await body(4096), 'remove'))
+    }
     if (url.pathname === '/api/admin/banner') {
       if (req.method === 'GET') return call('banner_get')
       if (req.method === 'PUT') return call('banner_set', bannerUpload(await body(360000)))
@@ -272,7 +283,7 @@ async function api(req: Request, env: Env) {
       if (req.method === 'GET') return call('feed_status')
       if (req.method === 'POST') {
         await body(1024)
-        const status = object((await rpc(env, 'feed_status', {}, id)).result)
+        const status = object((await rpc(env, 'feed_refresh_check', {}, id)).result)
         if (status.current === true) return json(status)
         await limit(env.PAIR_REQUESTS, 'feed:' + id.actor)
         await syncRates(env, Date.now())

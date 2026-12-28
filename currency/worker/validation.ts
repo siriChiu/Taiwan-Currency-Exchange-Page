@@ -111,6 +111,17 @@ export function merchantInvitation(body: Record<string, unknown>) {
   return { company: label(body.company, 80), contact: label(body.contact, 80), email, limit }
 }
 
+export function adminMember(body: Record<string, unknown>, operation: 'invite' | 'role' | 'remove') {
+  const email = label(body.email, 254).toLowerCase()
+  ensure(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+  const validRole = (role: unknown) => role === 'super_admin' || role === 'admin' || role === 'viewer'
+  const { role, expectedRole, status } = body
+  if (operation !== 'remove') ensure(validRole(role))
+  if (operation === 'invite') return { email, role }
+  ensure(validRole(expectedRole) && (status === 'active' || status === 'pending'))
+  return { email, expectedRole, status, ...(operation === 'role' ? { role } : {}) }
+}
+
 export function review(body: Record<string, unknown>, email: string) {
   const { approved, limit, emblemAllowed } = body
   ensure(approved !== undefined || limit !== undefined || emblemAllowed !== undefined)

@@ -15,11 +15,12 @@ import {
   ShieldCheck,
 } from 'lucide-react'
 import QRCode from 'qrcode'
-import type { Page, Store, Text } from './types'
+import type { AdminPermission, Page, Store, Text } from './types'
 import { Mark } from './ui'
 import { api, client, live, logout } from './live'
 import { FeedStatus } from './FeedStatus'
 import { PlatformBanner } from './PlatformBanner'
+import { AdminMembers, roleNames } from './AdminMembers'
 import './Auth.css'
 
 type AuthProps = {
@@ -681,6 +682,8 @@ type MerchantInvitation = { company: string; contact: string; email: string; lim
 const blankInvitation = (): MerchantInvitation => ({ company: '', contact: '', email: '', limit: 5 })
 
 export function LiveAdmin({ t, go }: AdminProps) {
+  const [permission, setPermission] = useState<AdminPermission | null>(null)
+  const canEdit = !!permission && permission.role !== 'viewer'
   const [invites, setInvites] = useState<MerchantInvitation[]>([])
   const [adding, setAdding] = useState(false)
   const [draft, setDraft] = useState<MerchantInvitation>(blankInvitation)
@@ -703,6 +706,7 @@ export function LiveAdmin({ t, go }: AdminProps) {
     const code = e instanceof Error ? e.message : ''
     if (['unauthorized', 'forbidden', 'mfa_required', 'unverified'].includes(code)) {
       deny(true)
+      setPermission(null)
       setList([])
       setInvites([])
       setAdding(false)
@@ -722,12 +726,14 @@ export function LiveAdmin({ t, go }: AdminProps) {
     pick(null)
     setList([])
     setInvites([])
-    Promise.all([api<Store[]>('/admin/companies'), api<MerchantInvitation[]>('/admin/invitations')])
-      .then(([data, invitations]) => {
+    setPermission(null)
+    Promise.all([api<Store[]>('/admin/companies'), api<MerchantInvitation[]>('/admin/invitations'), api<AdminPermission>('/admin/permissions')])
+      .then(([data, invitations, permissions]) => {
         if (!active) return
-        if (!Array.isArray(data) || !Array.isArray(invitations)) throw Error('service_error')
+        if (!Array.isArray(data) || !Array.isArray(invitations) || !permissions || !Object.hasOwn(roleNames, permissions.role)) throw Error('service_error')
         setList(data)
         setInvites(invitations)
+        setPermission(permissions)
         deny(false)
       })
       .catch((e) => {
@@ -748,7 +754,7 @@ export function LiveAdmin({ t, go }: AdminProps) {
   )
   async function createMerchant(event: FormEvent) {
     event.preventDefault()
-    if (busy || !Number.isInteger(draft.limit) || draft.limit < 1 || draft.limit > 100) return
+    if (!canEdit || busy || !Number.isInteger(draft.limit) || draft.limit < 1 || draft.limit > 100) return
     pending(true)
     fail('')
     show('')
@@ -771,7 +777,7 @@ export function LiveAdmin({ t, go }: AdminProps) {
     }
   }
   async function cancelInvitation(email: string) {
-    if (busy) return
+    if (!canEdit || busy) return
     pending(true)
     fail('')
     show('')
@@ -784,7 +790,7 @@ export function LiveAdmin({ t, go }: AdminProps) {
     finally { pending(false) }
   }
   async function commit() {
-    if (!selected || !valid || busy) return
+    if (!canEdit || !selected || !valid || busy) return
     pending(true)
     fail('')
     show('')
@@ -834,8 +840,10 @@ export function LiveAdmin({ t, go }: AdminProps) {
           </button>
         </div>
       </div>
-      {!busy && !authDenied && !error && <FeedStatus />}
-      {!authDenied && <PlatformBanner key={refresh} />}
+      {permission && <p className="au-current-role">{roleNames[permission.role]} · {permission.email}</p>}
+      {permission?.role === 'super_admin' && !authDenied && <AdminMembers key={refresh} />}
+      {permission && !busy && !authDenied && !error && <FeedStatus readOnly={!canEdit} />}
+      {permission && !authDenied && <PlatformBanner key={refresh} readOnly={!canEdit} />}
       {authDenied && (
         <button className="btn" onClick={() => go('login')}>
           返回登入
@@ -850,12 +858,12 @@ export function LiveAdmin({ t, go }: AdminProps) {
                 {list.length} 家公司 · {list.filter((c) => !c.approved).length} 家未核准 · {invites.length} 家待啟用
               </p>
             </div>
-            <button className="btn primary au-add" disabled={busy} onClick={() => {
+            {canEdit && <button className="btn primary au-add" disabled={busy} onClick={() => {
               setAdding(!adding)
               setDraft(blankInvitation())
               fail('')
               show('')
-            }}><Plus size={19} /> 新增商家</button>
+            }}><Plus size={19} /> 新增商家</button>}
             <label>
               <Search size={16} />
               <input
@@ -868,7 +876,7 @@ export function LiveAdmin({ t, go }: AdminProps) {
               />
             </label>
           </div>
-          {adding && (
+          {canEdit && adding && (
             <form className="au-create" onSubmit={createMerchant}>
               <h3>新增並核准商家</h3>
               <label>公司名稱<input className="field" required maxLength={80} value={draft.company} onChange={(e) => setDraft({ ...draft, company: e.target.value })} /></label>
@@ -908,10 +916,10 @@ export function LiveAdmin({ t, go }: AdminProps) {
                 </div>
                 <div className="actions au-invite-actions">
                   <button className="btn" onClick={copyActivation}><Copy size={16} /> 複製啟用連結</button>
-                  <button className="btn ghost" disabled={busy} onClick={() => setCancelEmail(c.email)}>取消邀請</button>
+                  {canEdit && <button className="btn ghost" disabled={busy} onClick={() => setCancelEmail(c.email)}>取消邀請</button>}
                 </div>
               </div>
-              {cancelEmail === c.email && <div className="au-edit">
+              {canEdit && cancelEmail === c.email && <div className="au-edit">
                 <p>取消後，此商家不會自動核准。</p>
                 <div className="actions">
                   <button className="btn" disabled={busy} onClick={() => setCancelEmail('')}>返回</button>
@@ -932,7 +940,7 @@ export function LiveAdmin({ t, go }: AdminProps) {
                     {c.approved ? '已核准' : '未核准'} · 登入裝置 {c.devices.length}／{c.limit} 台
                   </p>
                 </div>
-                <button
+                {canEdit && <button
                   className="btn"
                   disabled={busy}
                   onClick={() => {
@@ -945,9 +953,9 @@ export function LiveAdmin({ t, go }: AdminProps) {
                   }}
                 >
                   管理
-                </button>
+                </button>}
               </div>
-              {selected?.email === c.email && (
+              {canEdit && selected?.email === c.email && (
                 <div className="au-edit">
                   <label>
                     同時登入上限

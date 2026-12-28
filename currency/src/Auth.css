@@ -256,3 +256,17 @@
 .cw-liveadmin .au-banner-consent { display: flex; align-items: center; gap: 10px; min-height: 44px; }
 .cw-liveadmin .au-banner-consent input { width: 18px; height: 18px; }
 .cw-liveadmin .au-banner-remove { justify-self: start; }
+
+.cw-liveadmin .au-members { margin-bottom: 16px; }
+.cw-liveadmin .au-member-info { min-width: 0; overflow-wrap: anywhere; }
+.cw-liveadmin .au-role-label { display:flex; align-items:center; flex-wrap:wrap; gap:5px; font-size: .86rem; margin-top: 7px; color:var(--accent, #087768); }
+.cw-liveadmin .au-member-actions { flex-wrap:wrap; justify-content:flex-end; }
+.cw-liveadmin .au-members .au-edit select { width:min(100%, 280px); }
+.cw-liveadmin .au-members .au-edit label { display:grid; gap:6px; }
+.cw-liveadmin .au-members .au-create small { font-weight:400; }
+.cw-liveadmin .au-current-role { font-size:.85rem; color:#66746f; margin:0 0 12px; }
+@media(max-width:600px) {
+  .cw-liveadmin .au-members .au-summary { flex-wrap:wrap; }
+  .cw-liveadmin .au-members .au-summary > .actions { width:100%; justify-content:flex-start; }
+  .cw-liveadmin .au-members .au-member-actions .btn { min-height:42px; }
+}

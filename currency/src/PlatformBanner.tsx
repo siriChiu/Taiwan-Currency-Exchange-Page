@@ -25,7 +25,7 @@ async function rasterize(file: File) {
   } finally { URL.revokeObjectURL(url) }
 }
 
-export function PlatformBanner() {
+export function PlatformBanner({ readOnly = false }: { readOnly?: boolean }) {
   const [banner, setBanner] = useState<Banner | null>(null)
   const [draft, setDraft] = useState('')
   const [consent, setConsent] = useState(false)
@@ -54,7 +54,7 @@ export function PlatformBanner() {
     finally { setBusy(false) }
   }
   async function save(remove = false) {
-    if (busy || (!remove && (!consent || !draft))) return
+    if (readOnly || busy || (!remove && (!consent || !draft))) return
     setBusy(true)
     setError('')
     setStatus('')
@@ -78,22 +78,22 @@ export function PlatformBanner() {
     <section className="panel au-list au-banner" aria-label="平台設定">
       <div className="au-summary">
         <div><h2>平台設定</h2><p className="muted">臺灣銀行 Banner</p></div>
-        <button className="btn" disabled={busy || !banner} onClick={() => file.current?.click()}>
+        {!readOnly && <button className="btn" disabled={busy || !banner} onClick={() => file.current?.click()}>
           <ImagePlus size={18} /> {banner?.version ? '更換圖片' : '上傳圖片'}
-        </button>
+        </button>}
         <input ref={file} type="file" accept="image/png,image/webp" hidden onChange={choose} />
       </div>
       {preview ? <div className="au-banner-preview"><img src={preview} alt="臺灣銀行 Banner 預覽" /></div>
         : <p className="muted">{banner ? '尚未設定' : '載入中'}</p>}
-      {draft && <>
+      {!readOnly && draft && <>
         <label className="au-banner-consent"><input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} /> 已確認可使用此圖檔</label>
         <div className="actions">
           <button className="btn" disabled={busy} onClick={() => { setDraft(''); setConsent(false) }}>取消</button>
           <button className="btn primary" disabled={busy || !consent} onClick={() => save()}><Check size={17} /> 儲存 Banner</button>
         </div>
       </>}
-      {banner?.version && !draft && !removing && <button className="btn ghost au-banner-remove" disabled={busy} onClick={() => setRemoving(true)}><Trash2 size={16} /> 移除 Banner</button>}
-      {removing && <div className="au-edit">
+      {!readOnly && banner?.version && !draft && !removing && <button className="btn ghost au-banner-remove" disabled={busy} onClick={() => setRemoving(true)}><Trash2 size={16} /> 移除 Banner</button>}
+      {!readOnly && removing && <div className="au-edit">
         <p>移除後所有商家的 Banner 會關閉。</p>
         <div className="actions"><button className="btn" onClick={() => setRemoving(false)}>返回</button>
           <button className="btn" disabled={busy} onClick={() => save(true)}>確認移除</button></div>
