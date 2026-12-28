@@ -485,14 +485,31 @@ try {
   await p.getByLabel('裝置上限（含管理裝置）').fill('9')
   await button('建立並核准').click()
   await expect(p.locator('body')).toContainText('已核准 · 待啟用 · 上限 9 台')
+  // Start a fresh authenticated session after the server changes the role.
+  // Verify the actual DOM, including all write actions, after MFA.
+  await button('登出').click()
+  await heading('登入商家帳號')
   adminRole = 'viewer'
-  await p.getByRole('button',{name:'重新整理',exact:true}).click()
+  challenge = false
+  await p.goto(app + '/admin')
+  await login(reviewer, 'local-fixture-admin')
+  await heading('雙重驗證')
+  await p.getByLabel('驗證碼').fill('111111')
+  await button('驗證並登入').click()
   await expect(p.locator('.au-current-role')).toContainText('唯讀管理員')
-  await expect(management).toHaveCount(0)
-  await expect(button('新增管理員')).toHaveCount(0)
-  await expect(button('新增商家')).toHaveCount(0)
-  await expect(button('立即更新')).toHaveCount(0)
-  await expect(button('上傳圖片')).toHaveCount(0)
+  await expect(p.locator('[aria-label="匯率來源"]')).toBeVisible()
+  await expect(p.locator('[aria-label="平台設定"]')).toBeVisible()
+  const permissionsUI = await p.evaluate(() => ({
+    role: document.querySelector('.au-current-role')?.textContent,
+    adminPanels: document.querySelectorAll('section.au-members').length,
+    writeButtons: Array.from(document.querySelectorAll('button')).map(b=>b.textContent.trim())
+      .filter(text=>['新增管理員','新增商家','立即更新','更換圖片','上傳圖片','移除 Banner','設定權限','確認更新'].includes(text)),
+    readPanels: !!document.querySelector('[aria-label="匯率來源"]') && !!document.querySelector('[aria-label="平台設定"]'),
+  }))
+  console.log('Read-only UI:', JSON.stringify(permissionsUI))
+  assert.equal(permissionsUI.adminPanels,0)
+  assert.deepEqual(permissionsUI.writeButtons,[])
+  assert.equal(permissionsUI.readPanels,true)
   await button('登出').click()
   await heading('登入商家帳號')
   await p.goto(app + '/signup?invite=1')
