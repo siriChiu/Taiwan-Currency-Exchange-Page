@@ -16,13 +16,13 @@ export function nextBoard(store: Store, patch: BoardPatch, at = Date.now()): Pub
     )
   )
     return null
-  return { id: store.pub.id + 1, at, look, rates }
+  return { ...store.pub, id: store.pub.id + 1, at, look, rates }
 }
 
 export type SaveState = 'idle' | 'saving' | 'saved' | 'failed'
-type Send = (pub: Publication, expectedId: number) => Promise<Store>
+type Send = (pub: Publication, expectedId: number, appearanceOnly: boolean) => Promise<Store>
 export class BoardWrites {
-  private job?: Publication
+  private job?: { pub: Publication; appearanceOnly: boolean }
   private inFlight = false
   private timeout?: ReturnType<typeof setTimeout>
   private expected = 0
@@ -36,9 +36,9 @@ export class BoardWrites {
   get pending() {
     return this.inFlight || !!this.job
   }
-  offer(pub: Publication, expected: number) {
+  offer(pub: Publication, expected: number, appearanceOnly = false) {
     if (!this.pending) this.expected = expected
-    this.job = pub
+    this.job = { pub, appearanceOnly: appearanceOnly && (this.job?.appearanceOnly ?? true) }
     clearTimeout(this.timeout)
     this.timeout = setTimeout(() => void this.flush(), this.delay)
   }
@@ -48,19 +48,20 @@ export class BoardWrites {
     this.job = undefined
     clearTimeout(this.timeout)
   }
+  private queuedPublication() { return this.job?.pub }
   async flush() {
     if (!this.job || this.inFlight) return
-    const pub = this.job,
+    const { pub, appearanceOnly } = this.job,
       epoch = this.epoch
     this.job = undefined
     clearTimeout(this.timeout)
     this.inFlight = true
     try {
-      const state = await this.send(pub, this.expected)
+      const state = await this.send(pub, this.expected, appearanceOnly)
       if (epoch !== this.epoch) return
       this.expected = state.pub.id
       this.inFlight = false
-      this.success(state, this.job)
+      this.success(state, this.queuedPublication())
       if (this.job) await this.flush()
     } catch {
       if (epoch !== this.epoch) return

@@ -87,7 +87,7 @@ export async function api<T>(path: string, method = 'GET', body?: unknown, verif
         ? result.error
         : 'service_error',
     )
-  if (path === '/me' || path === '/register' || path === '/register/invited' || path === '/publication')
+  if (path === '/me' || path === '/register' || path === '/register/invited' || path === '/publication' || path === '/appearance')
     sourceFresh = response.headers.get('X-Source-Fresh') === '1'
   return result as T
 }

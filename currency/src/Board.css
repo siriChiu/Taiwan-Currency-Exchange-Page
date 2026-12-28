@@ -545,12 +545,20 @@ html:has(.playback > .cw-board[data-background='none']) :is(body, #root, .playba
   cursor: default;
   opacity: 0.65;
 }
-.cw-bank-symbol {
-  width: 1.12em;
-  height: 1.12em;
+.cw-bank-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #b91a46;
+  border-radius: 5px;
+  overflow: hidden;
+  padding: 3px 14px;
+}
+.cw-bank-banner .cw-bank-symbol {
+  height: 100%;
+  max-width: 100%;
+  width: auto;
   object-fit: contain;
-  vertical-align: middle;
-  margin-right: 0.4em;
 }
 
 .cw-board .cw-credit {

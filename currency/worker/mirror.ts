@@ -63,11 +63,13 @@ async function readLimited(response: Response) {
 export async function fetchMirror(now: number) {
   let candidate: ReturnType<typeof parseMirror> | undefined
   for (const url of mirrors) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 10000)
     try {
       const response = await fetch(url, {
         headers: { Accept: 'application/json' },
         redirect: 'error',
-        signal: AbortSignal.timeout(10000),
+        signal: controller.signal,
       })
       const next = parseMirror(await readLimited(response), now)
       if (!candidate || Date.parse(next.observedAt) > Date.parse(candidate.observedAt)) candidate = next
@@ -75,7 +77,7 @@ export async function fetchMirror(now: number) {
       if (Date.parse(candidate.observedAt) > now - 7200000) return candidate
     } catch {
       // Only independently published JSON endpoints. Never replay bank challenges.
-    }
+    } finally { clearTimeout(timer) }
   }
   check(candidate, 'mirror_unavailable')
   return candidate

@@ -19,6 +19,7 @@ import type { Page, Store, Text } from './types'
 import { Mark } from './ui'
 import { api, client, live, logout } from './live'
 import { FeedStatus } from './FeedStatus'
+import { PlatformBanner } from './PlatformBanner'
 import './Auth.css'
 
 type AuthProps = {
@@ -834,6 +835,7 @@ export function LiveAdmin({ t, go }: AdminProps) {
         </div>
       </div>
       {!busy && !authDenied && !error && <FeedStatus />}
+      {!authDenied && <PlatformBanner key={refresh} />}
       {authDenied && (
         <button className="btn" onClick={() => go('login')}>
           返回登入

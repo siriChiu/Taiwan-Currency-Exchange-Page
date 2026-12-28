@@ -63,3 +63,17 @@ test('A conflict drops pending writes instead of overwriting another editor', as
   assert.equal(failures, 1)
   assert.equal(q.pending, false)
 })
+test('Queued appearance change cannot discard a queued rate change', async () => {
+  const s=demoStore()
+  const kinds: boolean[]=[]
+  const q=new BoardWrites(async (pub, rev, lookOnly) => {
+    kinds.push(lookOnly)
+    return {...s,pub:{...pub,id:rev+1}}
+  },()=>{},()=>assert.fail())
+  q.offer(s.pub,1,false)
+  q.offer({...s.pub,look:{...s.pub.look,shop:'New'}},1,true)
+  await q.flush()
+  q.offer(s.pub,2,true)
+  await q.flush()
+  assert.deepEqual(kinds,[false,true])
+})

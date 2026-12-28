@@ -94,15 +94,17 @@ async function readPage(response: Response) {
 }
 
 export async function fetchBankRates(now: number) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 15000)
   try {
     const response = await fetch(bankPage, {
       headers: { Accept: 'text/html', 'Cache-Control': 'no-cache' },
       redirect: 'error',
-      signal: AbortSignal.timeout(15000),
+      signal: controller.signal,
     })
     return parseBankPage(await readPage(response), now)
   } catch (error) {
     if (error instanceof Failure) throw error
     throw new Failure(503, 'bank_network')
-  }
+  } finally { clearTimeout(timer) }
 }

@@ -23,7 +23,7 @@ export type Look = {
   dark: boolean
   size: number
 }
-export type Publication = { id: number; at: number; rates: Rate[]; look: Look }
+export type Publication = { id: number; at: number; rates: Rate[]; look: Look; bannerVersion?: string }
 export type Cycle = 'M1' | 'M3' | 'Y1'
 export type Coupon = {
   code: string

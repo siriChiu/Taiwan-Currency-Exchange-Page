@@ -9,4 +9,3 @@ RATES_SOURCE=bot
 # For a contracted JSON source use RATES_SOURCE=json and set:
 # RATES_URL=
 # RATES_TOKEN=
-BANK_EMBLEM=disabled

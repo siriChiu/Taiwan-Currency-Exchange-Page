@@ -83,6 +83,10 @@ let fresh = true,
   authLogouts = 0
 const passwords = new Map()
 const invitations = []
+const appearancePosts = []
+const firstBannerVersion = crypto.randomUUID()
+let bannerVersion = null, bannerImage = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZ1sAAAAASUVORK5CYII=','base64')
+const storeReply = () => fresh ? store : { ...store, history: [], pub: {...store.pub, rates:store.pub.rates.map(r => ({...r,base:''}))} }
 context.on('weberror', (e) => errors.push(e.error().message))
 await context.route('**/*', async (route) => {
   const req = route.request(),
@@ -117,7 +121,32 @@ await context.route('**/*', async (route) => {
       registered = data.email === owner && data.company === store.company && data.contact === store.contact
       return response(store)
     }
-    if (path === '/api/me') return response(store)
+    if (path === '/api/me') return response(storeReply())
+    if (path === '/api/appearance') {
+      const data = req.postDataJSON()
+      if (data.expectedId !== store.pub.id || !store.approved) return response({error:'conflict'},409)
+      appearancePosts.push(data)
+      if (store.history.length) store.history.unshift(store.pub)
+      store.pub = { ...store.pub, look: data.look, id: data.expectedId + 1 }
+      return response(storeReply())
+    }
+    if (path === '/api/admin/banner') {
+      if (!challenge) return response({error:'mfa_required'},403)
+      if (req.method() === 'PUT') {
+        const body = req.postDataJSON()
+        assert.equal(body.authorized,true)
+        bannerImage = Buffer.from(body.image,'base64')
+        bannerVersion = crypto.randomUUID()
+        store.pub.bannerVersion = bannerVersion
+      } else if (req.method() === 'DELETE') {
+        bannerVersion = null
+        delete store.pub.bannerVersion
+        store.pub.look.bankEmblem = false
+      }
+      return response({version:bannerVersion})
+    }
+    if (path === '/api/banner/' + bannerVersion) return route.fulfill({status:200,contentType:'image/png',body:bannerImage,headers})
+
     if (path === '/api/publication') {
       const data = req.postDataJSON()
       if (data.expectedId !== store.pub.id || !fresh || !store.approved)
@@ -246,10 +275,25 @@ try {
   await noBilling()
   await expect(p.locator('.cw-board')).toHaveCount(0)
   store.approved = true
+  store.emblemAllowed = true
+  bannerVersion = firstBannerVersion
+  store.pub.bannerVersion = bannerVersion
   fresh = false
   await button('查看進度').click()
   await expect(p.locator('main')).toContainText('暫無臺銀行情')
   await expect(p.locator('main')).not.toContainText(/30\.80|31\.50/)
+  await button('調整外觀').click()
+  await heading('看板外觀')
+  await expect(p.locator('body')).toContainText('行情暫停，外觀仍可調整')
+  await expect(p.locator('.cw-board')).not.toContainText(/31\.50|0\.2140/)
+  await p.getByLabel('臺灣銀行 Banner').check()
+  await expect(p.locator('.sync-label')).toHaveText('已儲存')
+  await expect(p.locator('.cw-bank-banner img')).toBeVisible()
+  assert.equal(appearancePosts.length,1)
+  assert.equal(store.history.length,0)
+  assert.equal(store.pub.look.bankEmblem,true)
+  await button('匯率').click()
+  await expect(p.locator('main')).toContainText('暫無臺銀行情')
   fresh = true
   await button('重試').click()
   await heading('初始設定')
@@ -334,6 +378,23 @@ try {
   await expect(p.locator('body')).toContainText(store.company)
   assert.equal(admins, 1)
   await expect(button('立即更新')).toBeEnabled()
+  const png = await p.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 120; canvas.height = 30
+    const ctx = canvas.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0,0,120,30)
+    return canvas.toDataURL('image/png').split(',')[1]
+  })
+  const oldBanner = bannerVersion
+  await p.locator('.au-banner input[type=file]').setInputFiles({name:'fixture.png',mimeType:'image/png',buffer:Buffer.from(png,'base64')})
+  await expect(button('儲存 Banner')).toBeDisabled()
+  await p.getByLabel('已確認可使用此圖檔').check()
+  await button('儲存 Banner').click()
+  await expect(p.locator('.au-banner')).toContainText('已儲存，可開放商家使用')
+  assert.notEqual(bannerVersion,oldBanner)
+  await button('移除 Banner').click()
+  await button('確認移除').click()
+  await expect(p.locator('.au-banner')).toContainText('已移除 Banner')
+  assert.equal(bannerVersion,null)
   await button('新增商家').click()
   await p.getByLabel('公司名稱').fill('新商家')
   await p.getByLabel('聯絡人').fill('測試聯絡人')

@@ -121,6 +121,28 @@ export function review(body: Record<string, unknown>, email: string) {
   return { approved, limit, emblemAllowed, email: label(email, 254).toLowerCase() }
 }
 
+export function appearanceChange(body: Record<string, unknown>) {
+  const { expectedId } = body
+  ensure(typeof expectedId === 'number' && Number.isSafeInteger(expectedId) && expectedId > 0)
+  return { expectedId, look: appearance(body.look, true) }
+}
+
+// Only bounded, rasterized PNG images are accepted. No SVG, remote URL,
+// browser-supplied content type, script or user-supplied filename.
+export function bannerUpload(body: Record<string, unknown>) {
+  const { image, authorized } = body
+  ensure(authorized === true && typeof image === 'string' && image.length <= 350000 &&
+    image.length % 4 === 0 && /^iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/.test(image))
+  let bytes: Uint8Array
+  try { bytes = Uint8Array.from(atob(image), c => c.charCodeAt(0)) } catch { throw new Failure(400, 'invalid') }
+  ensure(bytes.length >= 33 && bytes.length <= 262144)
+  const view = new DataView(bytes.buffer)
+  ensure(view.getUint32(8) === 13 && view.getUint32(12) === 0x49484452)
+  ensure(view.getUint32(16) > 0 && view.getUint32(16) <= 768 &&
+    view.getUint32(20) > 0 && view.getUint32(20) <= 256)
+  return { image, authorized: true }
+}
+
 // The RPC hydrates base values under a row lock and validates rounded prices
 // against its own feed. Client-supplied base, publication time and id are ignored.
 export function publication(body: Record<string, unknown>, allowEmblem = false) {

@@ -238,7 +238,8 @@ function App() {
   const changeBoard = useCallback(
     (patch: BoardPatch) => {
       const current = boardStore.current
-      if (!boardAccess(current, !live) || !fresh) {
+      const appearanceOnly = !!patch.look && !patch.rates
+      if (!boardAccess(current, !live) || (!fresh && !appearanceOnly)) {
         setSync('failed')
         notify(
           live
@@ -285,15 +286,17 @@ function App() {
       }
       if (!writer.current)
         writer.current = new BoardWrites(
-          async (data, expectedId) => {
-            const result = await api<Store>('/publication', 'PUT', { pub: data, expectedId })
-            if (!boardAccess(result, false) || !result.history.length) throw Error('not_saved')
+          async (data, expectedId, appearanceOnly) => {
+            const result = appearanceOnly
+              ? await api<Store>('/appearance', 'PATCH', { look: data.look, expectedId })
+              : await api<Store>('/publication', 'PUT', { pub: data, expectedId })
+            if (!boardAccess(result, false) || (!appearanceOnly && !result.history.length)) throw Error('not_saved')
             return result
           },
           (result, remaining) => {
             revision.current++
             const next = remaining ? { ...result, pub: { ...remaining, id: result.pub.id } } : result
-            if (!boardStore.current.history.length) {
+            if (!boardStore.current.history.length && result.history.length) {
               try {
                 sessionStorage.removeItem('cw.setup.v1.live.' + result.email)
               } catch {}
@@ -312,7 +315,7 @@ function App() {
       boardStore.current = optimistic
       setStore(optimistic)
       setSync('saving')
-      writer.current.offer(pub, current.pub.id)
+      writer.current.offer(pub, current.pub.id, appearanceOnly)
     },
     [fresh, lang, load, update, notify],
   )
@@ -458,7 +461,7 @@ function App() {
       </main>
     )
   const boardPage = ['display', 'rates', 'setup', 'appearance'].includes(page)
-  const firstSetup = live && fresh && !store.history.length && boardPage
+  const firstSetup = live && fresh && !store.history.length && boardPage && page !== 'appearance'
   if (firstSetup)
     return (
       <main className="live-first">
@@ -683,21 +686,27 @@ function App() {
             {t('等待審核', 'Pending approval.', '審査の完了をお待ちください。')}
           </div>
         )}
-        {live && boardPage && !fresh ? (
+        {live && boardPage && !fresh && page !== 'appearance' ? (
           <div className="warning" role="status">
             {t(
-              '暫無臺銀行情，恢復後即可調整。',
-              'Bank rates unavailable. Editing will resume automatically.',
+              '暫無臺銀行情，恢復後即可調整匯率。',
+              'Bank rates unavailable. Rate editing will resume automatically.',
               '現在レートが取得できません。再開までお待ちください。',
             )}
-            <button className="btn" onClick={() => void load()}>
-              {t('重試', 'Retry', '再試行')}
-            </button>
+            <div className="actions">
+              <button className="btn" onClick={() => void load()}>{t('重試', 'Retry', '再試行')}</button>
+              <button className="btn primary" onClick={() => go('appearance')}>{t('調整外觀', 'Edit appearance', 'デザイン設定')}</button>
+            </div>
           </div>
         ) : page === 'rates' ? (
           <Rates {...ctx} fresh={fresh} />
         ) : page === 'appearance' ? (
-          <Appearance {...ctx} />
+          <>
+            {live && !fresh && <div className="warning" role="status">
+              {t('行情暫停，外觀仍可調整。', 'Rates unavailable. Appearance can still be edited.', 'レート休止中。デザインは変更できます。')}
+            </div>}
+            <Appearance {...ctx} store={live && !fresh ? { ...store, pub: { ...store.pub, rates: store.pub.rates.map(r => ({ ...r, base: '' })) } } : store} />
+          </>
         ) : page === 'setup' ? (
           <Setup {...ctx} />
         ) : !live && page === 'billing' ? (

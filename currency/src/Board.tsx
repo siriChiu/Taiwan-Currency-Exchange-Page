@@ -6,28 +6,29 @@ import { currencyName, quote } from './rates'
 import type { Context, Lang, Look, Publication, Text } from './types'
 import './Board.css'
 
-// Live environments only load the approved, self-hosted file. Never trust a demo asset on live.
-const emblemAvailable =
-  import.meta.env.VITE_MODE === 'live' && import.meta.env.VITE_BANK_EMBLEM === 'approved'
-const emblemPath = '/bank-emblem.png'
-function useEmblem(optedIn: boolean, demoEmblem?: string) {
+// A merchant receives a version reference only after platform upload and
+// its own grant. An absent/revoked version never loads the previous asset.
+function useEmblem(optedIn: boolean, demoEmblem?: string, version?: string) {
   const local =
     import.meta.env.VITE_MODE !== 'live' && demoEmblem?.startsWith('data:image/png;base64,')
-      ? demoEmblem
-      : ''
-
-  const [loaded, mark] = useState(false)
+      ? demoEmblem : ''
+  const remote = import.meta.env.VITE_MODE === 'live' && version && /^[a-f0-9-]{36}$/i.test(version)
+    ? '/api/banner/' + version : ''
+  const [loaded, mark] = useState('')
   useEffect(() => {
-    if (!optedIn || !emblemAvailable) return
-    const image = new Image()
-    image.onload = () => mark(true)
-    image.onerror = () => mark(false)
-    image.src = emblemPath
-    return () => {
-      image.onload = image.onerror = null
+    if (!optedIn || !remote) return
+    let active = true
+    let timer: ReturnType<typeof setTimeout>
+    function check() {
+      const image = new Image()
+      image.onload = () => { if (active) mark(remote) }
+      image.onerror = () => { if (active) { mark(''); timer = setTimeout(check, 10000) } }
+      image.src = remote
     }
-  }, [optedIn])
-  return optedIn ? (emblemAvailable && loaded ? emblemPath : local) : ''
+    check()
+    return () => { active = false; clearTimeout(timer) }
+  }, [optedIn, remote])
+  return optedIn ? (remote && loaded === remote ? remote : local) : ''
 }
 
 type Patch = (value: Partial<Look>) => void
@@ -37,19 +38,21 @@ export function BankChoice({
   t,
   allowed,
   demoEmblem,
+  bannerVersion,
 }: {
   look: Look
   patch: Patch
   t: Text
   allowed?: boolean
   demoEmblem?: string
+  bannerVersion?: string
 }) {
-  const ready = !!useEmblem(allowed === true, demoEmblem)
+  const ready = !!useEmblem(allowed === true, demoEmblem, bannerVersion)
   if (allowed !== true) return null
   return (
     <label className="cw-a-row cw-toggle cw-bank-choice">
       <span>
-        {t('臺灣銀行行徽', 'Bank of Taiwan emblem', '台湾銀行のロゴ')}
+        {t('臺灣銀行 Banner', 'Bank of Taiwan banner', '台湾銀行のバナー')}
         {!ready && <small>{t('尚未提供行徽檔', 'Emblem file unavailable', 'ロゴ未提供')}</small>}
       </span>
       <input
@@ -121,8 +124,8 @@ export function Board({
   const { lang, theme } = look
   const stop = { zh: '暫停報價', en: 'Unavailable', ja: '表示休止中' }[lang]
   const { showTitle = true, showTime = true, background = 'theme' } = look
-  const emblem = useEmblem(!!look.bankEmblem, demo ? demoEmblem : undefined)
-  const hasMast = showTitle || showTime || emblem
+  const emblem = useEmblem(!!look.bankEmblem, demo ? demoEmblem : undefined, pub.bannerVersion)
+  const hasMast = showTitle || showTime
   const paper = solid(look.color)
   const contrast = background === 'solid' ? ink(paper) : look.dark ? '#FFFFFF' : '#000000'
   const rates = pub.rates.filter((r) => r.enabled)
@@ -131,7 +134,8 @@ export function Board({
   const portrait = h > 1100,
     scale = Math.min(1.62, h / 600),
     k = sizeScale(look.size)
-  const top = (hasMast ? 86 : 18) * scale,
+  const bannerHeight = emblem ? 66 * scale : 0
+  const top = (hasMast ? 86 : 18) * scale + bannerHeight,
     bot = (demo ? 18 : 42) * scale,
     room = h - top - bot
   const margin = 32,
@@ -185,15 +189,19 @@ export function Board({
             {engraving}
           </svg>
         )}
+        {emblem && (
+          <div className="cw-bank-banner" style={plate(margin, 8 * scale, span, 58 * scale)}>
+            <img className="cw-bank-symbol" alt="Bank of Taiwan" src={emblem} />
+          </div>
+        )}
         {hasMast && (
           <div
             className="cw-mast"
             style={{
-              ...plate(margin, 8 * scale, span, 70 * scale),
+              ...plate(margin, 8 * scale + bannerHeight, span, 70 * scale),
               fontSize: Math.min(47, 34 * scale),
             }}
           >
-            {emblem && <img className="cw-bank-symbol" alt="" src={emblem} />}
             {showTitle && look.logo && <img src={look.logo} alt="" />}
             {showTitle && <b>{look.shop}</b>}
             {showTime && (
@@ -508,6 +516,7 @@ export function Appearance({ t, store, changeBoard, notify, demo }: Context) {
           </div>
           <BankChoice
             demoEmblem={store.demoEmblem}
+            bannerVersion={pub.bannerVersion}
             look={look}
             t={t}
             patch={patch}

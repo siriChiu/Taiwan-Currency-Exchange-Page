@@ -93,6 +93,7 @@ export function Setup({ store, t, lang, demo, changeBoard, go }: Context) {
         ...draft.pub,
         id: store.pub.id,
         at: store.pub.at,
+        bannerVersion: store.pub.bannerVersion,
         rates: draft.pub.rates.map((r) => ({
           ...r,
           base: store.pub.rates.find((current) => current.code === r.code)?.base ?? '',
@@ -416,6 +417,7 @@ export function Setup({ store, t, lang, demo, changeBoard, go }: Context) {
             {index === 3 && (
               <BankChoice
                 demoEmblem={store.demoEmblem}
+                bannerVersion={store.pub.bannerVersion}
                 allowed={store.emblemAllowed}
                 look={look}
                 t={t}

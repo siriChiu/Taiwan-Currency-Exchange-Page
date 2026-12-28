@@ -10,7 +10,6 @@ export default defineConfig(({ mode }) => ({
           'import.meta.env.VITE_MODE': JSON.stringify('demo'),
           'import.meta.env.VITE_SUPABASE_URL': JSON.stringify(''),
           'import.meta.env.VITE_SUPABASE_ANON_KEY': JSON.stringify(''),
-          'import.meta.env.VITE_BANK_EMBLEM': JSON.stringify('disabled'),
         }
       : undefined,
   plugins: [

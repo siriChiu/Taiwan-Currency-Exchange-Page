@@ -243,3 +243,16 @@
   .cw-liveadmin .au-create { grid-template-columns: minmax(0, 1fr); }
   .cw-liveadmin .au-add { width: 100%; }
 }
+.cw-liveadmin .au-banner { margin-bottom: 16px; }
+.cw-liveadmin .au-banner-preview {
+  background: #b91a46;
+  min-height: 68px;
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  border-radius: 10px;
+}
+.cw-liveadmin .au-banner-preview img { display: block; max-width: 100%; max-height: 94px; object-fit: contain; }
+.cw-liveadmin .au-banner-consent { display: flex; align-items: center; gap: 10px; min-height: 44px; }
+.cw-liveadmin .au-banner-consent input { width: 18px; height: 18px; }
+.cw-liveadmin .au-banner-remove { justify-self: start; }

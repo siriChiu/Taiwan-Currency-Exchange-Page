@@ -1,7 +1,7 @@
 import { fetchBankRates } from './bot'
 import { fetchMirror } from './mirror'
 import { forClaim, forView, issueChallenge, limit } from './pairing'
-import { ensure, Failure, feed, object, publication, registration, merchantInvitation, review, uuid } from './validation'
+import { ensure, Failure, feed, object, publication, registration, merchantInvitation, review, uuid, appearanceChange, bannerUpload } from './validation'
 
 export interface Env {
   ASSETS: Fetcher
@@ -14,7 +14,6 @@ export interface Env {
   RATES_SOURCE?: string
   RATES_URL?: string
   RATES_TOKEN?: string
-  BANK_EMBLEM?: string
 }
 
 const json = (data: unknown, status = 200, fresh = false) =>
@@ -142,7 +141,7 @@ async function rpc(env: Env, action: string, input: object, identity?: object) {
     body: JSON.stringify({
       action,
       payload: input,
-      identity: { ...identity, ...(env.BANK_EMBLEM === 'approved' ? { platformEmblem: true } : {}) },
+      identity: { ...identity },
     }),
   }, 12000, 'rpc')
   ensure(result.ok, 503, `rpc_upstream_${result.status}`)
@@ -152,6 +151,7 @@ async function rpc(env: Env, action: string, input: object, identity?: object) {
       unauthorized: 401,
       not_registered: 404,
       not_invited: 404,
+      not_found: 404,
       device_limit: 409,
       forbidden: 403,
       emblem_disabled: 403,
@@ -218,6 +218,17 @@ async function api(req: Request, env: Env) {
       return json(data.result, 200, data.fresh === true)
     }
   }
+  const asset = url.pathname.match(/^\/api\/banner\/([^/]+)$/)
+  if (req.method === 'GET' && asset && uuid(asset[1])) {
+    await limit(env.PAIR_READS, 'banner:' + (req.headers.get('cf-connecting-ip') ?? 'local'))
+    const data = object((await rpc(env, 'banner_asset', { version: asset[1] })).result)
+    ensure(typeof data.image === 'string', 404, 'not_found')
+    const bytes = Uint8Array.from(atob(data.image), c => c.charCodeAt(0))
+    return new Response(bytes.buffer, { headers: {
+      'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=300',
+      'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin',
+    } })
+  }
   const id = await identify(env, req)
   const call = async (action: string, payload: object = {}) => {
     const result = await rpc(env, action, payload, id)
@@ -246,10 +257,17 @@ async function api(req: Request, env: Env) {
     case 'GET /api/admin/access':
       return call('admin_check')
     case 'PUT /api/publication':
-      return call('publish', publication(await body(), env.BANK_EMBLEM === 'approved'))
+      return call('publish', publication(await body(), true))
+    case 'PATCH /api/appearance':
+      return call('appearance', appearanceChange(await body()))
   }
   if (url.pathname.startsWith('/api/admin/')) {
     ensure(id.mfa, 403, 'mfa_required')
+    if (url.pathname === '/api/admin/banner') {
+      if (req.method === 'GET') return call('banner_get')
+      if (req.method === 'PUT') return call('banner_set', bannerUpload(await body(360000)))
+      if (req.method === 'DELETE') return call('banner_remove')
+    }
     if (url.pathname === '/api/admin/feed') {
       if (req.method === 'GET') return call('feed_status')
       if (req.method === 'POST') {
@@ -305,13 +323,13 @@ async function getRates(env: Env) {
   ensure(!env.RATES_SOURCE || env.RATES_SOURCE === 'json', 503, 'not_configured')
   const headers = new Headers({ Accept: 'application/json' })
   if (env.RATES_TOKEN) headers.set('Authorization', 'Bearer ' + env.RATES_TOKEN)
-  const response = await fetch(endpoint(env.RATES_URL), {
-    headers,
-    redirect: 'error',
-    signal: AbortSignal.timeout(15000),
-  })
-  ensure(response.ok, 503, 'source_unavailable')
-  return feed(await readJSON(response, 32000), Date.now())
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 15000)
+  try {
+    const response = await fetch(endpoint(env.RATES_URL), { headers, redirect: 'error', signal: controller.signal })
+    ensure(response.ok, 503, 'source_unavailable')
+    return feed(await readJSON(response, 32000), Date.now())
+  } finally { clearTimeout(timer) }
 }
 
 export async function syncRates(env: Env, time: number) {
