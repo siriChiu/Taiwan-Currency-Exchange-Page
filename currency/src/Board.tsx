@@ -124,6 +124,7 @@ export function Board({
   const { lang, theme } = look
   const stop = { zh: '暫停報價', en: 'Unavailable', ja: '表示休止中' }[lang]
   const { showTitle = true, showTime = true, background = 'theme' } = look
+  const showCredit = look.showCredit ?? !demo
   const emblem = useEmblem(!!look.bankEmblem, demo ? demoEmblem : undefined, pub.bannerVersion)
   const hasMast = showTitle || showTime
   const paper = solid(look.color)
@@ -136,7 +137,7 @@ export function Board({
     k = sizeScale(look.size)
   const bannerHeight = emblem ? 66 * scale : 0
   const top = (hasMast ? 86 : 18) * scale + bannerHeight,
-    bot = (demo ? 18 : 42) * scale,
+    bot = (showCredit ? 42 : 18) * scale,
     room = h - top - bot
   const margin = 32,
     span = 1000 - 2 * margin
@@ -213,13 +214,13 @@ export function Board({
           </div>
         )}
         {!n && <div className="cw-unavailable">{stop}</div>}
-        {!demo && (
+        {showCredit && (
           <div className="cw-credit" style={{ ...plate(margin, h - bot, span, bot), fontSize: 17 * scale }}>
             {
               {
-                zh: '店家訂價 · 資料來源：臺灣銀行',
-                en: 'Store rates · Source: Bank of Taiwan',
-                ja: '店舗独自レート · 出典：台湾銀行',
+                zh: demo ? '店家訂價 · 資料來源（預覽）' : '店家訂價 · 資料來源：臺灣銀行',
+                en: demo ? 'Store rates · Source (preview)' : 'Store rates · Source: Bank of Taiwan',
+                ja: demo ? '店舗独自レート · 出典（プレビュー）' : '店舗独自レート · 出典：台湾銀行',
               }[lang]
             }
           </div>
@@ -306,6 +307,7 @@ export function Appearance({ t, store, changeBoard, notify, demo }: Context) {
   const { pub } = store
   const { look } = pub
   const { showTime = true, showTitle = true, background = 'theme' } = look
+  const showCredit = look.showCredit ?? !demo
   const color = solid(look.color)
   const [ratio, setRatio] = useState(0)
   const [uploading, busy] = useState(false)
@@ -480,6 +482,7 @@ export function Appearance({ t, store, changeBoard, notify, demo }: Context) {
             />
           )}
           {toggle(t('更新時間', 'Update time', '更新時刻'), showTime, (on) => patch({ showTime: on }))}
+          {toggle(t('顯示資料來源', 'Show source', '出典を表示'), showCredit, (on) => patch({ showCredit: on }))}
           {toggle(t('顯示國旗', 'Show flags', '国旗'), look.flags, (flags) => patch({ flags }))}
           <div className="cw-a-row">
             <span>{t('語言', 'Language', '言語')}</span>

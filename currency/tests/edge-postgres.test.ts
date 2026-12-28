@@ -165,7 +165,7 @@ test(
       assert.equal(ready.pub.rates[0].base, '30.80')
       assert.equal(ready.pub.rates[0].deduction, '0')
       assert.equal(JSON.stringify(ready).includes('32.00'), false)
-      const opted = { ...pub, look: { bankEmblem: true, showTime: false } }
+      const opted = { ...pub, look: { bankEmblem: true, showTime: false, showCredit: false } }
       const withAsset = { ...user, platformEmblem: true }
       const grant = async (emblemAllowed: boolean) =>
         (await call('review', { email: user.email, emblemAllowed }, admin)).result
@@ -180,6 +180,7 @@ test(
       assert.equal((await send(3)).result.pub.look.bankEmblem, true)
       assert.equal((await screen()).pub.look.bankEmblem, true)
       assert.equal((await screen()).pub.look.showTime, false)
+      assert.equal((await screen()).pub.look.showCredit, false)
       assert.equal((await view(challenge)).result.pub.look.bankEmblem, false)
       assert.equal((await call('me')).result.pub.look.bankEmblem, false)
       assert.equal((await send(4)).result.history[0].look.bankEmblem, true)

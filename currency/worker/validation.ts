@@ -55,6 +55,7 @@ function appearance(input: unknown, allowEmblem: boolean): Look {
     bankEmblem = false,
     showTitle = true,
     showTime = true,
+    showCredit = true,
     background = 'theme',
     color,
   } = object(input)
@@ -63,7 +64,7 @@ function appearance(input: unknown, allowEmblem: boolean): Look {
   ensure(typeof flags === 'boolean' && typeof dark === 'boolean')
   ensure(typeof size === 'number' && size >= 0.85 && size <= 1.2)
   ensure(typeof bankEmblem === 'boolean')
-  ensure(typeof showTitle === 'boolean' && typeof showTime === 'boolean')
+  ensure(typeof showTitle === 'boolean' && typeof showTime === 'boolean' && typeof showCredit === 'boolean')
   ensure(background === 'theme' || background === 'solid' || background === 'none')
   ensure(color === undefined || (typeof color === 'string' && /^#[a-f\d]{6}$/i.test(color)))
   if (bankEmblem) ensure(allowEmblem, 403, 'emblem_disabled')
@@ -78,6 +79,7 @@ function appearance(input: unknown, allowEmblem: boolean): Look {
     bankEmblem,
     showTitle,
     showTime,
+    showCredit,
     background,
     color,
   }

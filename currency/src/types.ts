@@ -17,6 +17,7 @@ export type Look = {
   bankEmblem?: boolean
   showTitle?: boolean
   showTime?: boolean
+  showCredit?: boolean
   background?: 'theme' | 'solid' | 'none'
   color?: string
   logo: string

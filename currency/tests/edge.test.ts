@@ -6,14 +6,15 @@ import { demoStore } from '../src/rates.ts'
 
 test('Appearance defaults, custom backgrounds and separately administered emblem access', () => {
   const s = demoStore()
-  const look = { ...s.pub.look, showTitle: undefined, showTime: undefined, background: undefined }
+  const look = { ...s.pub.look, showTitle: undefined, showTime: undefined, showCredit: undefined, background: undefined }
   const serialize = (extra: object) =>
     publication({ pub: { ...s.pub, look: { ...look, ...extra } }, expectedId: 1 }).pub.look
   assert.equal(serialize({}).showTitle, true)
   assert.equal(serialize({}).showTime, true)
+  assert.equal(serialize({}).showCredit, true)
   assert.equal(serialize({}).background, 'theme')
   for (const background of ['theme', 'solid', 'none']) {
-    const patch = { showTime: false, showTitle: false, color: '#Adc09F', background }
+    const patch = { showTime: false, showTitle: false, showCredit: false, color: '#Adc09F', background }
     assert.deepEqual(serialize(patch), { ...serialize({}), ...patch })
   }
   for (const invalid of [
@@ -22,6 +23,8 @@ test('Appearance defaults, custom backgrounds and separately administered emblem
     { background: 'url' },
     { showTime: 'false' },
     { showTitle: null },
+    { showCredit: 'false' },
+    { showCredit: null },
   ])
     assert.throws(() => serialize(invalid))
   assert.equal(review({ emblemAllowed: true }, s.email).emblemAllowed, true)

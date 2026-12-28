@@ -6,11 +6,12 @@ import type { Store } from '../src/types'
 test('Changing look keeps rates, fails closed on permissions and invalid inputs', () => {
   const s = demoStore()
   const p = nextBoard(s, {
-    look: { showTitle: false, showTime: false, color: '#ffeedd', background: 'solid', bankEmblem: true },
+    look: { showTitle: false, showTime: false, showCredit: false, color: '#ffeedd', background: 'solid', bankEmblem: true },
   })!
   assert.equal(p.rates, s.pub.rates)
   assert.equal(p.look.bankEmblem, false)
   assert.equal(p.look.showTime, false)
+  assert.equal(p.look.showCredit, false)
   assert.equal(
     nextBoard({ ...s, emblemAllowed: true }, { look: { bankEmblem: true } })!.look.bankEmblem,
     true,
