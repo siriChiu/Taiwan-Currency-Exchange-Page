@@ -411,7 +411,7 @@ try {
   await heading('平台管理中心')
   await expect(p.locator('body')).toContainText(store.company)
   assert.equal(admins, 1)
-  const management = p.getByRole('region',{name:'管理員管理'})
+  const management = p.locator('section.au-members[aria-label="管理員管理"]')
   await expect(management).toContainText('2 位管理員')
   await management.getByRole('button',{name:'新增管理員'}).click()
   await management.getByLabel('管理員 Email').fill('new-admin@example.test')
@@ -488,7 +488,8 @@ try {
   adminRole = 'viewer'
   await p.getByRole('button',{name:'重新整理',exact:true}).click()
   await expect(p.locator('.au-current-role')).toContainText('唯讀管理員')
-  await expect(p.getByRole('region',{name:'管理員管理'})).toHaveCount(0)
+  await expect(management).toHaveCount(0)
+  await expect(button('新增管理員')).toHaveCount(0)
   await expect(button('新增商家')).toHaveCount(0)
   await expect(button('立即更新')).toHaveCount(0)
   await expect(button('上傳圖片')).toHaveCount(0)
