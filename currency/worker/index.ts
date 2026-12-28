@@ -71,18 +71,40 @@ function claims(token: string) {
   }
 }
 
+// Use an explicit controller instead of relying on the static timeout helper
+// across Workers runtime versions. Never follow a redirect carrying credentials.
+// Expose only a fixed stage/status code; never return upstream bodies, URLs,
+// headers, credentials, or user identifiers to the browser or logs.
+async function upstreamFetch(url: string, init: RequestInit, ms: number, stage: 'auth' | 'rpc') {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), ms)
+  try {
+    const response = await fetch(url, { ...init, redirect: 'manual', signal: controller.signal })
+    if (response.status >= 500 || response.status === 429 || (response.status >= 300 && response.status < 400)) {
+      console.warn('currency_upstream', stage, response.status)
+      throw new Failure(503, `${stage}_upstream_${response.status}`)
+    }
+    return response
+  } catch (error) {
+    if (error instanceof Failure) throw error
+    const reason = controller.signal.aborted ? 'timeout' : 'transport'
+    console.warn('currency_upstream', stage, reason, error instanceof Error ? error.name : 'UnknownError')
+    throw new Failure(503, `${stage}_${reason}`)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 async function identify(env: Env, req: Request) {
   const auth = req.headers.get('authorization')
   ensure(auth && /^Bearer [\w-]+\.[\w-]+\.[\w-]+$/.test(auth), 401, 'unauthorized')
   const device = req.headers.get('x-device-id')
   ensure(uuid(device))
   ensure(env.SUPABASE_ANON_KEY, 503, 'not_configured')
-  const response = await fetch(endpoint(env.SUPABASE_URL).origin + '/auth/v1/user', {
-    headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: auth },
-    redirect: 'error',
-    signal: AbortSignal.timeout(8000),
-  })
-  ensure(response.status < 500 && response.status !== 429, 503, 'service_error')
+  const response = await upstreamFetch(endpoint(env.SUPABASE_URL).origin + '/auth/v1/user', {
+    method: 'GET',
+    headers: { apikey: env.SUPABASE_ANON_KEY, Authorization: auth, Accept: 'application/json' },
+  }, 10000, 'auth')
   ensure(response.ok, 401, 'unauthorized')
   const user = object(await response.json())
   // Read session and assurance from exactly the token that GoTrue just verified.
@@ -114,7 +136,7 @@ async function rpc(env: Env, action: string, input: object, identity?: object) {
     headers.set('x-cw-worker', env.CW_RPC_KEY!)
   } else if (!key.startsWith('sb_secret_')) headers.set('Authorization', 'Bearer ' + key)
   const name = scoped ? 'cw_worker' : 'cw_dispatch'
-  const result = await fetch(endpoint(env.SUPABASE_URL).origin + '/rest/v1/rpc/' + name, {
+  const result = await upstreamFetch(endpoint(env.SUPABASE_URL).origin + '/rest/v1/rpc/' + name, {
     method: 'POST',
     headers,
     body: JSON.stringify({
@@ -122,10 +144,8 @@ async function rpc(env: Env, action: string, input: object, identity?: object) {
       payload: input,
       identity: { ...identity, ...(env.BANK_EMBLEM === 'approved' ? { platformEmblem: true } : {}) },
     }),
-    redirect: 'error',
-    signal: AbortSignal.timeout(12000),
-  })
-  ensure(result.ok, 503, 'service_error')
+  }, 12000, 'rpc')
+  ensure(result.ok, 503, `rpc_upstream_${result.status}`)
   const data = object(await result.json())
   if (typeof data.error === 'string') {
     const errors: Record<string, number> = {

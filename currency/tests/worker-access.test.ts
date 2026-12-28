@@ -66,6 +66,30 @@ test('AAL1 can check allowlist only. Worker constructs a new independent RPC req
   assert.equal(calls, 1)
 })
 
+test('A malformed but well-shaped JWT fails closed; upstream outages are distinguishable', async (t) => {
+  const req = () => request('admin/access', { headers: {
+    Authorization: 'Bearer e30.e30.invalid', 'X-Device-Id': crypto.randomUUID(),
+  } })
+  let status = 403
+  let broken = false
+  t.mock.method(globalThis, 'fetch', async (url: string, opts: RequestInit) => {
+    assert.equal(url, env.SUPABASE_URL + '/auth/v1/user')
+    assert.equal(opts.redirect, 'manual')
+    assert.ok(opts.signal instanceof AbortSignal)
+    if (broken) throw new TypeError('private upstream details')
+    return new Response('private upstream body', { status })
+  })
+  const denied = await worker.fetch(req(), env)
+  assert.equal(denied.status, 401)
+  assert.deepEqual(await denied.json(), { error: 'unauthorized' })
+  status = 503
+  assert.deepEqual(await (await worker.fetch(req(), env)).json(), { error: 'auth_upstream_503' })
+  status = 302
+  assert.deepEqual(await (await worker.fetch(req(), env)).json(), { error: 'auth_upstream_302' })
+  broken = true
+  assert.deepEqual(await (await worker.fetch(req(), env)).json(), { error: 'auth_transport' })
+})
+
 test(
   'The public key alone cannot reach private RPCs, including after rotation',
   async () => {
