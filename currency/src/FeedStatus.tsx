@@ -17,17 +17,28 @@ export function FeedStatus({ readOnly = false }: { readOnly?: boolean }) {
   const [error, warn] = useState('')
   useEffect(() => {
     let open = true
-    api<Status>('/admin/feed')
-      .then((s) => {
-        if (open) set(s)
-      })
-      .catch(() => {
+    if (busy) return
+    let timer: ReturnType<typeof setTimeout>
+    async function refresh() {
+      try {
+        const next = await api<Status>('/admin/feed')
+        if (open) {
+          set(next)
+          if (next.current && next.fresh) warn('')
+          else warn(previous => previous === '暫時無法讀取行情狀態' ? '' : previous)
+        }
+      } catch {
         if (open) warn('暫時無法讀取行情狀態')
-      })
+      } finally {
+        if (open) timer = setTimeout(refresh, 60000)
+      }
+    }
+    void refresh()
     return () => {
       open = false
+      clearTimeout(timer)
     }
-  }, [])
+  }, [busy])
   async function sync() {
     if (busy || readOnly) return
     wait(true)

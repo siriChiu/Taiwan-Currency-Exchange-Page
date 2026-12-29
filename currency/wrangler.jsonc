@@ -32,7 +32,7 @@
   ],
   "triggers": {
     "crons": [
-      "0 * * * *"
+      "*/5 * * * *"
     ]
   },
   "workers_dev": false,

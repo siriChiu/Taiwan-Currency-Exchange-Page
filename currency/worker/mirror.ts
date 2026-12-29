@@ -60,24 +60,33 @@ async function readLimited(response: Response) {
   }
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, total)))
 }
+async function readMirror(url: string, now: number) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 8000)
+  try {
+    const response = await fetch(url, {
+      headers: { Accept: 'application/json', 'Cache-Control': 'no-cache', 'User-Agent': 'Corewise-Currency/1.0' },
+      redirect: 'error',
+      signal: controller.signal,
+    })
+    return parseMirror(await readLimited(response), now)
+  } finally { clearTimeout(timer) }
+}
+
 export async function fetchMirror(now: number) {
+  // A CDN quote can pass the two-hour gate now, but expire before the
+  // next hourly sync. Compare both distributions of the same source on
+  // every pull; never use request time or cache age as the bank timestamp.
+  const results = await Promise.allSettled(mirrors.map(url => readMirror(url, now)))
   let candidate: ReturnType<typeof parseMirror> | undefined
-  for (const url of mirrors) {
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 10000)
-    try {
-      const response = await fetch(url, {
-        headers: { Accept: 'application/json' },
-        redirect: 'error',
-        signal: controller.signal,
-      })
-      const next = parseMirror(await readLimited(response), now)
-      if (!candidate || Date.parse(next.observedAt) > Date.parse(candidate.observedAt)) candidate = next
-      // An accepted fresh primary avoids a second request.
-      if (Date.parse(candidate.observedAt) > now - 7200000) return candidate
-    } catch {
-      // Only independently published JSON endpoints. Never replay bank challenges.
-    } finally { clearTimeout(timer) }
+  for (const result of results) {
+    if (result.status !== 'fulfilled') continue
+    const next = result.value
+    if (!candidate || Date.parse(next.observedAt) > Date.parse(candidate.observedAt)) candidate = next
+    else if (Date.parse(next.observedAt) === Date.parse(candidate.observedAt)) {
+      const prior = candidate
+      check(catalogRates.every(({ code }) => next.cashBuy[code] === prior.cashBuy[code]), 'mirror_conflict')
+    }
   }
   check(candidate, 'mirror_unavailable')
   return candidate

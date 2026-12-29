@@ -205,7 +205,9 @@ async function sendAdminInvite(env: Env, email: string, actor: string) {
   }
 }
 
-async function api(req: Request, env: Env) {
+type Background = Pick<ExecutionContext, 'waitUntil'>
+
+async function api(req: Request, env: Env, ctx?: Background) {
   const url = new URL(req.url)
   const origin = req.headers.get('origin')
   ensure(!origin || origin === url.origin, 403, 'forbidden')
@@ -230,6 +232,18 @@ async function api(req: Request, env: Env) {
     ensure(req.headers.get('content-type')?.split(';')[0].trim() === 'application/json', 415, 'invalid')
     return readJSON(req, max)
   }
+  // The DB grants just one Worker the right to fill a missing hour.
+  // A reader never supplies a rate, a timestamp, or a fetch URL.
+  const readWithRecovery = async (action: 'me' | 'pair_view', input: object, id?: object) => {
+    const payload = ctx && env.CW_RPC_KEY ? { ...input, tryFeed: true } : input
+    const data = await rpc(env, action, payload, id)
+    if (ctx && typeof data.syncSlot === 'number' && Number.isSafeInteger(data.syncSlot)) {
+      ctx.waitUntil(syncRates(env, data.syncSlot * 3600000).catch(error => {
+        console.warn('Bank feed retry failed', error instanceof Failure ? error.message : 'network')
+      }))
+    }
+    return json(data.result, 200, data.fresh === true)
+  }
   if (req.method === 'POST' && url.pathname.startsWith('/api/pair/')) {
     const client = req.headers.get('cf-connecting-ip') ?? 'local'
     if (url.pathname === '/api/pair/start') {
@@ -243,8 +257,7 @@ async function api(req: Request, env: Env) {
     }
     if (url.pathname === '/api/pair/view') {
       await limit(env.PAIR_READS, 'view:' + client)
-      const data = await rpc(env, 'pair_view', await forView(await body(1024)))
-      return json(data.result, 200, data.fresh === true)
+      return readWithRecovery('pair_view', await forView(await body(1024)))
     }
   }
   const asset = url.pathname.match(/^\/api\/banner\/([^/]+)$/)
@@ -273,7 +286,7 @@ async function api(req: Request, env: Env) {
       return call('pair_revoke', { id: display })
     }
     case 'GET /api/me':
-      return call('me')
+      return readWithRecovery('me', {}, id)
     case 'POST /api/logout':
       return call('logout')
     case 'POST /api/register':
@@ -399,17 +412,25 @@ export async function syncRates(env: Env, time: number) {
 }
 
 export default {
-  async fetch(req: Request, env: Env) {
+  async fetch(req: Request, env: Env, ctx?: Background) {
     const { pathname } = new URL(req.url)
     if (!/^\/api(?:\/|$)/.test(pathname)) return env.ASSETS.fetch(req)
     try {
-      return await api(req, env)
+      return await api(req, env, ctx)
     } catch (error) {
       if (error instanceof Failure) return json({ error: error.message }, error.status)
       return json({ error: 'service_error' }, 503)
     }
   },
   async scheduled(event: ScheduledController, env: Env) {
-    await syncRates(env, event.scheduledTime)
+    if (!env.CW_RPC_KEY) {
+      // Legacy service-role installations have only the hourly dispatch API.
+      if (new Date(event.scheduledTime).getUTCMinutes() === 0) await syncRates(env, event.scheduledTime)
+      return
+    }
+    const { syncSlot } = await rpc(env, 'feed_tick', {})
+    if (typeof syncSlot === 'number' && Number.isSafeInteger(syncSlot)) {
+      await syncRates(env, syncSlot * 3600000)
+    }
   },
 } satisfies ExportedHandler<Env>

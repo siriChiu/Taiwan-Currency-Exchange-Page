@@ -5,7 +5,7 @@
 ## 開通流程
 
 1. 建立專用的 Supabase 專案。啟用 Email 註冊、強制信箱確認及管理員 TOTP。Site URL 設為連線站的 HTTPS 網址，Redirect URLs 明列該站的 `/signup`、`/login` 和 `/admin`。驗證信可包含 `{{ .Token }}` 或預設驗證連結。PKCE 驗證連結須在申請時的同一瀏覽器開啟。Supabase 預設寄信服務僅提供團隊成員測試，開放其他店家前請設定 [自訂 SMTP](https://supabase.com/docs/guides/auth/auth-smtp)，實測外部信箱註冊和重設密碼。
-2. 確認目標專案及既有遷移。依序執行 `supabase/migrations/` 中尚未套用的檔案。只對 Data API 暴露 public，勿加入 cw。依檔名排序套用所有遷移（包含 `202612280003_admin_roles.sql`）。審核制遷移解除所有已核准商家的試用期限與訂閱條件，保留舊紀錄。正式更新前請先確認目標，勿套用到其他既有付費服務。
+2. 確認目標專案及既有遷移。依序執行 `supabase/migrations/` 中尚未套用的檔案。只對 Data API 暴露 public，勿加入 cw。依檔名排序套用所有遷移（包含 `20261229065953_hourly_feed_recovery.sql`）。審核制遷移解除所有已核准商家的試用期限與訂閱條件，保留舊紀錄。正式更新前請先確認目標，勿套用到其他既有付費服務。
 3. 僅初始化時由操作人員將首位超級管理員信箱加入下方一次性邀請名單。之後可在平台管理中心邀請管理員。管理員不可兼任店家。在 `/admin` 選「首次設定／忘記密碼」，完成信箱驗證、設定密碼及掃碼加入 TOTP。只有信箱確認後且符合未使用邀請的 Auth 帳號能入管理員名單。邀請使用後不會自動再次加入，須由超級管理員重新發出邀請。通過雙重驗證前無法取得公司資料或更新行情。
 4. 在受控工作環境以環境變數設定 `SUPABASE_URL` 與該專案的 `SUPABASE_ANON_KEY`（`sb_publishable_` 開頭）。在 `currency/` 執行 `node scripts/prepare-access.mjs`，只會輸出可登記摘要的 SQL。以專案管理員執行這一行 SQL，再執行 `node scripts/check-access.mjs`。檢查會讀取 Auth 設定，測試單憑公開金鑰必須被拒絕，並確認專用金鑰與管理名單可用。這個步驟不寄送郵件。
 5. 上一步的 `.dev.vars.live.json` 是本機機密檔，採限本人讀寫並拒絕覆寫。檔內三項值由部署環境安全注入 Workers Secrets。禁止提交、分享或放入 VITE_ 變數。正式版建置時強制連線模式，前端僅從同源 `/api/config` 讀取專案網址與可公開金鑰。預設只需授予 Worker 呼叫本應用 RPC 的金鑰，不需全專案 service_role。輪替時先新增摘要、更新 Worker、驗證後再撤回舊摘要。
@@ -31,12 +31,12 @@ npm run worker:dev -- --test-scheduled
 在第二個終端機以本機測試路由手動觸發第一次排程，或登入管理後台使用「立即更新」。
 
 ```sh
-curl 'http://localhost:8787/__scheduled?cron=0+*+*+*+*'
+curl 'http://localhost:8787/__scheduled?cron=*/5+*+*+*+*'
 ```
 
 ## 行情來源
 
-正式預設 `RATES_SOURCE=mirror`，沿用原專案公開的 haotool/app@data JSON 同步來源；來源拒絕、過期或不可用時採臺銀直連。也可指定 `RATES_SOURCE=bot` 直接讀取；每小時整點一次，讀取[臺灣銀行牌告匯率](https://rate.bot.com.tw/xrt?Lang=zh-TW)的最新掛牌時間與現金買入欄。時間以臺北時區解析。19 種幣別須完整到齊，無價記為空值。來源回傳驗證頁、誤植欄位、過期或未來時間時，整批拒絕。掛牌超過兩小時會停止報價，即使休市亦同。中斷後不會代填示範價格。後台顯示最後成功批次的掛牌時間與幣別數，可補抓缺失的當期批次。已完成的批次不覆寫。
+正式預設 `RATES_SOURCE=mirror`，沿用 [Streamlit 原版](https://github.com/siriChiu/Taiwan-Currency-Exchange-Page/blob/subscription_version/pages/currency_exchange.py#L301-L452) 的 haotool/app@data JSON 來源。同時讀取 jsDelivr 和 GitHub Raw，兩者共用上游。比對 `details[幣別].cash.buy` 和 `sourceQuotes`，採用最新的 `sourcePublishedAt`，保留字串精度。相同掛牌時間報價互相矛盾時，捨棄這組鏡像資料。鏡像無法使用或逾時才直連臺銀。指定 `RATES_SOURCE=bot` 會直接讀取[臺灣銀行牌告匯率](https://rate.bot.com.tw/xrt?Lang=zh-TW)的最新掛牌時間與現金買入欄。時間以臺北時區解析。19 種幣別須完整到齊，無價記為空值。來源回傳驗證頁、誤植欄位、過期或未來時間時，整批拒絕。掛牌超過兩小時會停止報價，即使休市亦同。中斷後不會代填示範價格。後台顯示最後成功批次的掛牌時間與幣別數，可補抓缺失的當期批次。已完成的批次不覆寫。
 
 看板留有「資料來源：臺灣銀行」及店家訂價說明，詳閱[臺銀引用說明](https://www.bot.com.tw/tw/footer/related-links/copyright-notice)。商用及收費前須核對授權範圍，行徽另行處理。若正式來源無法穩定提供資料或需要其他授權來源，將 `RATES_SOURCE` 明確切到 `json` 並設定 RATES_URL 與選用的 RATES_TOKEN。三種模式互斥，公開來源及臺銀直連不傳送供應商金鑰。公開 JSON 必須提供 sourcePublishedAt、fetchedAt、原始現鈔買入字串與一致的 details 鏡像欄位。19 幣資料的歷史觀測獨立存入 cw.rate_observations；過期觀測不會進 cw.batches，不會解除停報，也不會改寫原始掛牌時間。下列為 JSON 來源契約。
 
@@ -54,7 +54,9 @@ Worker 於每個 UTC 整點發起一次 HTTPS GET，不跟隨轉址。供應端�
 }
 ```
 
-須提供全部 19 種幣別。明確無價用 null，正值使用十進位字串，整數及小數各最多八位。缺欄、全無價、時間倒退或過期會拒絕整批。每小時僅首筆合格批次生效，重送不覆寫。距最後核實滿兩小時後，回應標示 X-Source-Fresh 為 0、清空基準並阻擋發布。單一幣別缺價或自動換價後報價無效時，前端共用的 quote 函式讓該列停報。仍須由營運端建置來源異常告警、匯率跳動檢核及失敗重試。
+須提供全部 19 種幣別。明確無價用 null，正值使用十進位字串，整數及小數各最多八位。缺欄、全無價、時間倒退或過期會拒絕整批。每小時僅首筆合格批次生效，重送不覆寫。距最後核實滿兩小時後，回應標示 X-Source-Fresh 為 0、清空基準並阻擋發布。單一幣別缺價或自動換價後報價無效時，前端共用的 quote 函式讓該列停報。營運端仍須建置來源異常告警及匯率跳動檢核。
+
+正式站使用 `CW_RPC_KEY`。先套用資料庫遷移再部署 Worker。每小時整點抓取，之後每五分鐘檢查當小時是否缺批。缺批時已核准商家的讀取或已配對看板的輪詢也可觸發背景補抓。資料庫以 `cw.feed_recovery` 在所有節點共用五分鐘重試間隔，記錄最近一次嘗試的時段、時間和觸發方式，成功與否以 `cw.batches` 為準。已入庫的時段不再請求上游。來源尚未恢復時不顯示過期數字。平台管理員仍可手動補抓缺少的時段。舊版 service role 模式僅執行整點抓取。
 
 ## API 及併發行為
 

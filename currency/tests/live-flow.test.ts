@@ -66,7 +66,12 @@ test(
       env.CW_RPC_KEY,
     ])
     await pg.exec('set role anon')
+    const untrusted = await pg.query("select public.cw_worker('feed_tick','{}','{}') as body")
+    assert.deepEqual(untrusted.rows[0].body, { error: 'unauthorized' })
+    await assert.rejects(pg.query('select * from cw.feed_recovery'), /permission denied/)
     const cashBuy = Object.fromEntries(catalogRates.map((r) => [r.code, r.base || null]))
+    let pulls = 0
+    let unavailable = false
     // Keep every request local. The Data API fixture forwards the actual headers
     // to the PostgreSQL permission check as anon, never with service_role.
     t.mock.method(globalThis, 'fetch', async (url: string | URL, init: RequestInit) => {
@@ -76,6 +81,8 @@ test(
       const denied = () => Response.json({ error: 'unauthorized' }, { status: 401 })
       if (request.url === env.RATES_URL && request.method === 'GET') {
         if (bearer !== 'Bearer fixture-feed' || key || request.headers.has('x-cw-worker')) return denied()
+        pulls++
+        if (unavailable) return new Response(null, { status: 503 })
         return Response.json({ bank: 'BOT', base: 'TWD', observedAt: new Date().toISOString(), cashBuy })
       }
       if (request.url === env.SUPABASE_URL + '/auth/v1/user' && request.method === 'GET') {
@@ -118,15 +125,17 @@ test(
         headers: { Origin: 'https://currency.test', 'Content-Type': 'application/json', ...headers },
         body: body && JSON.stringify(body),
       })
-      const response = await worker.fetch(request, env)
+      const background: Promise<unknown>[] = []
+      const response = await worker.fetch(request, env, { waitUntil: task => { background.push(task) } })
       const result = (await response.json()) as T
+      await Promise.all(background)
       assert.equal(response.status, status, method + ' ' + path)
       assert.match(response.headers.get('Cache-Control') ?? '', /no-store/)
       return result
     }
-    const hourly = () =>
+    const tick = () =>
       worker.scheduled(
-        { scheduledTime: Date.now(), cron: '0 * * * *', noRetry() {} } as ScheduledController,
+        { scheduledTime: Date.now(), cron: '*/5 * * * *', noRetry() {} } as ScheduledController,
         env,
       )
     const reviewPath = 'admin/companies/' + encodeURIComponent(shop.email)
@@ -139,6 +148,10 @@ test(
     })
     assert.equal(pending.approved, false)
     assert.equal(pending.accessMode, 'approval')
+    await api(merchant, 'GET', 'me')
+    const unbound = await api<{ secret: string }>(tv, 'POST', 'pair/start', {})
+    assert.deepEqual(await api(tv, 'POST', 'pair/view', { secret: unbound.secret }), { status: 'pending' })
+    assert.equal(pulls, 0, 'unapproved accounts and unbound screens cannot initiate a pull')
     await api(merchant, 'GET', 'admin/access', undefined, 403)
     assert.deepEqual(await api(enrolling, 'GET', 'admin/access'), { allowed: true })
     await api(enrolling, 'PATCH', reviewPath, approval, 403)
@@ -165,8 +178,9 @@ test(
     assert.equal(pulled.fresh, true)
     assert.equal(pulled.count, 17)
     assert.deepEqual(await api(reviewer, 'POST', 'admin/feed', {}), pulled)
-    await hourly()
+    await tick()
     const current = await api<Store>(merchant, 'GET', 'me')
+    assert.equal(pulls, 1, 'manual and scheduled retries and reads skip an already filled slot')
     const usd = (pub: Publication) => pub.rates.find((r) => r.code === 'USD')!
     assert.equal(usd(current.pub).base, '32.00')
     const save = (pub: Publication, status = 200) =>
@@ -201,7 +215,7 @@ test(
       set role anon;
     `)
     cashBuy.USD = '32.50'
-    await hourly()
+    await tick()
     const repriced = await view()
     assert.equal(repriced.deviceId, screen.deviceId)
     assert.equal(usd(repriced.pub).base, '31.53')
@@ -232,6 +246,50 @@ test(
     assert.equal((await view()).pub.bannerVersion,undefined)
     await api(reviewer,'DELETE','admin/banner')
     assert.equal((await worker.fetch(new Request('https://currency.test/api/banner/'+banner.version),env)).status,404)
+
+    // Keep the previous real batch but simulate a missed run and expired quotes.
+    // Advance only fixture timestamps so no real timer or external service is needed.
+    const expireBatch = () => pg.exec(`
+      reset role;
+      delete from cw.batches where slot < (select max(slot) from cw.batches);
+      update cw.batches set slot=slot-3, observed=observed-interval '3 hours';
+      update cw.companies set source_slot=source_slot-3;
+      update cw.feed_recovery set attempted_at=now()-interval '6 minutes';
+      set role anon;
+    `)
+    await expireBatch()
+    const initialPulls = pulls
+    unavailable = true
+    await assert.rejects(tick(), /source_unavailable/)
+    unavailable = false
+    await tick()
+    assert.deepEqual(await view(), { status: 'stopped' })
+    assert.equal(usd((await api<Store>(merchant, 'GET', 'me')).pub).base, '')
+    assert.equal(pulls, initialPulls + 1, 'cron, screen and merchant share the failed attempt cooldown')
+
+    await pg.exec(`
+      reset role;
+      update cw.feed_recovery set attempted_at=now()-interval '6 minutes';
+      set role anon;
+    `)
+    cashBuy.USD = '33.00'
+    const stale = await api<Store>(merchant, 'GET', 'me')
+    assert.equal(usd(stale.pub).base, '', 'the first read cannot show stale numbers during recovery')
+    const recovered = await api<Store>(merchant, 'GET', 'me')
+    assert.equal(usd(recovered.pub).base, '33.00')
+    assert.equal(quote(usd(recovered.pub)), '32.01')
+    assert.equal(recovered.history.length, updated.history.length)
+    assert.equal(pulls, initialPulls + 2, 'the approved reader repairs a missed slot only once')
+
+    await expireBatch()
+    cashBuy.USD = '34.00'
+    assert.deepEqual(await view(), { status: 'stopped' })
+    const resumed = await view()
+    assert.equal(resumed.status, 'ready')
+    assert.equal(resumed.deviceId, screen.deviceId)
+    assert.equal(usd(resumed.pub).base, '32.98')
+    await tick()
+    assert.equal(pulls, initialPulls + 3, 'a bound screen can recover even without an open merchant tab')
     await api(merchant, 'POST', 'pair/revoke', { id: screen.deviceId })
     assert.deepEqual(await view(410), { error: 'expired' })
   },

@@ -88,7 +88,8 @@ export async function api<T>(path: string, method = 'GET', body?: unknown, verif
     method,
     cache: 'no-store',
     redirect: 'error',
-    signal: AbortSignal.timeout(method === 'POST' && (path === '/admin/members' || path === '/admin/members/resend') ? 35000 : 20000),
+    signal: AbortSignal.timeout(method === 'POST' && path === '/admin/feed' ? 60000 :
+      method === 'POST' && (path === '/admin/members' || path === '/admin/members/resend') ? 35000 : 20000),
     headers: {
       Authorization: 'Bearer ' + token,
       'X-Device-Id': deviceId(),
