@@ -77,8 +77,17 @@ jobs:
         run: |
           asset=$(grep -oE '/assets/[^"]+\.js' dist/index.html | head -n 1)
           test -n "$asset"
-          curl -fsS --retry 4 --retry-delay 3 "https://currency.corewise.me/admin" -o /tmp/currency-admin.html
-          grep -Fq "$asset" /tmp/currency-admin.html
+          # Edge locations may briefly serve the previous HTML with HTTP 200.
+          for attempt in {1..15}; do
+            if curl -fsS --max-time 10 -H 'Cache-Control: no-cache' "https://currency.corewise.me/admin?invite=1" -o /tmp/currency-admin.html &&
+              grep -Fq "$asset" /tmp/currency-admin.html &&
+              curl -fsS --max-time 10 https://currency.corewise.me/corewise-mail.png -o /tmp/currency-mail-logo.png &&
+              cmp -s dist/corewise-mail.png /tmp/currency-mail-logo.png; then
+              break
+            fi
+            if [ "$attempt" = 15 ]; then echo "::error::Invitation page or logo not yet live"; exit 1; fi
+            sleep 4
+          done
           curl -fsS --retry 4 --retry-delay 3 https://currency.corewise.me/api/config | \
             node -e "const c=JSON.parse(require('fs').readFileSync(0,'utf8')); if(c.accessMode!=='approval'||!c.url||!c.key) process.exit(1)"
           test "$(curl -sS -o /dev/null -w '%{http_code}' https://currency.corewise.me/api/admin/access)" = 401

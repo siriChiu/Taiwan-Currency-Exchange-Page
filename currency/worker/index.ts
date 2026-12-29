@@ -186,8 +186,8 @@ async function sendAdminInvite(env: Env, email: string, actor: string) {
     ensure(validClientKey(env.SUPABASE_ANON_KEY), 503, 'not_configured')
     await limit(env.PAIR_REQUESTS, 'admin-mail:' + actor)
     const url = new URL('/auth/v1/otp', endpoint(env.SUPABASE_URL))
-    // This is the existing allowlisted production redirect. The emailed OTP
-    // (not a PKCE link generated in another user's browser) is the activation.
+    // Both Supabase email templates match this exact allowlisted destination.
+    // It selects branding only. The database checks the recipient separately.
     url.searchParams.set('redirect_to', 'https://currency.corewise.me/admin')
     const response = await upstreamFetch(url.toString(), {
       method: 'POST',

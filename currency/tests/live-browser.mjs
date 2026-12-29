@@ -82,6 +82,7 @@ let fresh = true,
   emailVerifications = 0,
   authLogouts = 0
 const passwords = new Map()
+const inviteLinks = new Map()
 const invitations = []
 let adminRole = 'super_admin', adminMail = 'accepted', adminInviteSends = 0, authOtpRequests = 0
 const adminMembers = [
@@ -251,6 +252,14 @@ await context.route('**/*', async (route) => {
     if (path === '/auth/v1/verify') {
       emailVerifications++
       const data = req.postDataJSON()
+      if ('token_hash' in data) {
+        const email = inviteLinks.get(data.token_hash)
+        if (!email || data.type !== 'email' || 'email' in data || 'token' in data)
+          return response({ code: 'otp_expired', msg: 'Token has expired or is invalid' }, 403)
+        inviteLinks.delete(data.token_hash)
+        user.email = email
+        return response(session())
+      }
       if (data.type !== otpType || !/^[0-9]{8}$/.test(data.token) || data.token === '00000000')
         return response({ code: 'otp_expired', msg: 'Token has expired or is invalid' }, 403)
       user.email = otpEmail || owner
@@ -435,14 +444,14 @@ try {
   const newAdmin=management.locator('.au-item').filter({hasText:'new-admin@example.test'})
   await expect(newAdmin).toContainText('唯讀管理員')
   await expect(newAdmin).toContainText('待啟用')
-  await expect(management).toContainText('驗證信已交付寄送服務')
+  await expect(management).toContainText('邀請信已交付寄送服務')
   assert.equal(adminInviteSends,1)
   adminMail='failed'
   await newAdmin.getByRole('button',{name:'重新寄送邀請'}).click()
-  await expect(management).toContainText('驗證信未能寄送')
+  await expect(management).toContainText('邀請信未能寄送')
   adminMail='accepted'
   await newAdmin.getByRole('button',{name:'重新寄送邀請'}).click()
-  await expect(management).toContainText('驗證信已交付寄送服務')
+  await expect(management).toContainText('邀請信已交付寄送服務')
   assert.equal(adminInviteSends,3)
   await newAdmin.getByRole('button',{name:'設定權限'}).click()
   await newAdmin.getByLabel('新權限').selectOption('admin')
@@ -580,6 +589,61 @@ try {
   await heading('平台管理中心')
   await expect(p.locator('.au-current-role')).toContainText('唯讀管理員')
   assert.equal(passwords.get(invitedAdmin),'invited-admin-fixture-password')
+  assert.equal(authOtpRequests,beforeAuthOTP)
+  await button('登出').click()
+  await heading('登入商家帳號')
+  challenge=false
+  user.factors=[]
+  const beforeLink = emailVerifications
+  const linkedAdmin = 'linked-admin@example.test'
+  const linkHash = 'b'.repeat(56)
+  const linkUrl = app + '/admin?invite=1#token_hash=' + linkHash
+  adminMembers.push({email:linkedAdmin,role:'viewer',status:'pending',self:false})
+  inviteLinks.set(linkHash, linkedAdmin)
+  await p.goto(linkUrl)
+  await heading('管理員邀請')
+  assert.equal(new URL(p.url()).hash,'')
+  assert.equal(emailVerifications, beforeLink)
+  assert.equal(inviteLinks.has(linkHash), true)
+  await expect(p.getByLabel('驗證碼')).toHaveCount(0)
+  await button('接受邀請').click()
+  await heading('設定登入密碼')
+  await expect(p.locator('.au-heading b')).toHaveText(linkedAdmin)
+  assert.equal(emailVerifications, beforeLink+1)
+  assert.equal(inviteLinks.has(linkHash), false)
+  assert.equal(authOtpRequests,beforeAuthOTP)
+  await p.locator('input[type=password]').fill('linked-admin-fixture-password')
+  await button('設定密碼').click()
+  await heading('設定驗證器')
+  await p.getByLabel('驗證碼').fill('111111')
+  await button('驗證並登入').click()
+  await heading('平台管理中心')
+  await expect(p.locator('.au-current-role')).toContainText('唯讀管理員')
+  assert.equal(passwords.get(linkedAdmin),'linked-admin-fixture-password')
+  await button('登出').click()
+  await heading('登入商家帳號')
+  challenge=false
+  // Replay of a used link falls back to code entry without generating a new code.
+  await p.goto(linkUrl)
+  await heading('管理員邀請')
+  await button('接受邀請').click()
+  await heading('驗證電子郵件')
+  await expect(p.getByRole('alert')).toContainText('連結已失效')
+  await expect(p.getByLabel('Email',{exact:true})).toBeVisible()
+  await expect(p.getByLabel('驗證碼')).toBeVisible()
+  assert.equal(emailVerifications, beforeLink+2)
+  await p.goto(app+'/admin?invite=1&utm_source=invalid#token_hash=bad')
+  await heading('驗證電子郵件')
+  assert.equal(new URL(p.url()).hash,'')
+  await expect(p.getByRole('alert')).toContainText('邀請連結不完整')
+  assert.equal(emailVerifications, beforeLink+2)
+  const cancelledHash = 'a'.repeat(56)
+  inviteLinks.set(cancelledHash, 'cancelled-admin@example.test')
+  await p.goto(app+'/admin?invite=1&utm_source=cancelled#token_hash='+cancelledHash)
+  await heading('管理員邀請')
+  await button('接受邀請').click()
+  await expect(p.getByRole('alert')).toContainText('沒有管理權限')
+  await expect(p.locator('input[type=password]')).toHaveCount(0)
   assert.equal(authOtpRequests,beforeAuthOTP)
   assert.deepEqual(errors, [])
   console.log(

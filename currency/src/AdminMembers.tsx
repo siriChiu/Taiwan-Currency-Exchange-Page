@@ -81,9 +81,9 @@ export function AdminMembers() {
       )
       setAdding(false); setEmail('')
       const prefix = resendEmail ? '' : '已建立管理員邀請。'
-      if (result.mail === 'accepted') setNotice(prefix + '驗證信已交付寄送服務。請對方至管理中心點選「收到管理員邀請」，輸入信中的驗證碼。')
+      if (result.mail === 'accepted') setNotice('邀請信已交付寄送服務。收件者可點信中連結啟用，或輸入 8 位數驗證碼。')
       else if (result.mail === 'rate_limited') setNotice(prefix + '寄信次數受限，請至少等 60 秒再重新寄送。')
-      else if (result.mail === 'failed') setNotice(prefix + '驗證信未能寄送，請使用重新寄送。')
+      else if (result.mail === 'failed') setNotice(prefix + '邀請信未能寄送，請稍後重寄。')
       else setNotice(prefix + '暫時無法確認寄送結果，請先確認收件匣，再重新寄送。')
       await load()
     } catch (e) { report(e) } finally { setBusy(false) }
@@ -93,7 +93,7 @@ export function AdminMembers() {
     void sendInvitation()
   }
   async function copy() {
-    try { await navigator.clipboard.writeText(activation); setNotice('已複製管理中心連結。') }
+    try { await navigator.clipboard.writeText(activation); setNotice('已複製驗證碼輸入頁網址。一次性連結僅寄給收件者。') }
     catch { setNotice('啟用網址：' + activation) }
   }
   function confirm() {
@@ -120,7 +120,7 @@ export function AdminMembers() {
       <h3>邀請管理員</h3>
       <label>管理員 Email<input className="field" type="email" required maxLength={254} value={email} onChange={e=>setEmail(e.target.value)} /></label>
       <RoleSelect value={role} change={setRole} />
-      <p className="muted">系統會自動寄出驗證信。新管理員須驗證信箱、設定密碼及雙重驗證。請使用非商家帳號。</p>
+      <p className="muted">請使用非商家信箱。邀請信會附上啟用連結和備用驗證碼。</p>
       <div className="actions">
         <button className="btn" type="button" disabled={busy} onClick={()=>setAdding(false)}>取消</button>
         <button className="btn primary" disabled={busy} type="submit"><Mail size={16} /> 建立並寄送邀請</button>
@@ -138,7 +138,7 @@ export function AdminMembers() {
         {!row.self && <div className="actions au-member-actions">
           {row.status === 'pending' && <>
             <button className="btn" disabled={busy} onClick={()=>void sendInvitation(row.email)}><Mail size={16} /> 重新寄送邀請</button>
-            <button className="btn" disabled={busy} onClick={copy}><Copy size={16} /> 複製啟用連結</button>
+            <button className="btn" disabled={busy} onClick={copy}><Copy size={16} /> 複製驗證碼輸入頁</button>
           </>}
           <button className="btn" disabled={busy} onClick={()=>{setAdding(false);setEdit({row,role:row.role,remove:false});setError('')}}>設定權限</button>
           <button className="btn ghost" disabled={busy} onClick={()=>{setAdding(false);setEdit({row,role:row.role,remove:true});setError('')}}><UserRoundX size={16} /> {row.status === 'pending' ? '取消邀請' : '移除'}</button>

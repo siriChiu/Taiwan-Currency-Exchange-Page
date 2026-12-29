@@ -3,6 +3,23 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 export const live = import.meta.env.VITE_MODE === 'live'
 export let sourceFresh = !live
 
+// Strip invitation credentials before even starting the asynchronous bootstrap.
+// The fragment is never sent to the Worker, saved to storage or exchanged on GET.
+function readAdminInviteHash() {
+  if (!live || location.pathname.replace(/\/$/, '') !== '/admin' ||
+      new URLSearchParams(location.search).get('invite') !== '1' || !location.hash) return null
+  const fragment = location.hash
+  history.replaceState(null, '', location.pathname + '?invite=1')
+  const match = /^#token_hash=([A-Za-z0-9_-]{32,256})$/.exec(fragment)
+  return match?.[1] ?? ''
+}
+let inviteHash = readAdminInviteHash()
+export function takeAdminInviteHash() {
+  const value = inviteHash
+  inviteHash = null
+  return value
+}
+
 // One connected build can be promoted without embedding a project's keys.
 // The Worker only exposes the Supabase URL and public client key.
 async function readPublicConfig() {

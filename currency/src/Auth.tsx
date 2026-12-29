@@ -17,7 +17,7 @@ import {
 import QRCode from 'qrcode'
 import type { AdminPermission, Page, Store, Text } from './types'
 import { Mark } from './ui'
-import { api, client, live, logout } from './live'
+import { api, client, live, logout, takeAdminInviteHash } from './live'
 import { FeedStatus } from './FeedStatus'
 import { PlatformBanner } from './PlatformBanner'
 import { AdminMembers, roleNames } from './AdminMembers'
@@ -31,7 +31,7 @@ type AuthProps = {
   done: () => void
   onDemoRegister?: (company: string, contact: string, email: string) => void
 }
-type Step = 'email' | 'password' | 'code' | 'admin-access' | 'new-password' | 'register' | 'totp'
+type Step = 'email' | 'password' | 'code' | 'admin-link' | 'admin-access' | 'new-password' | 'register' | 'totp'
 type EmailFlow = 'signup' | 'recovery' | 'admin-invite'
 const EMAIL_CODE_LENGTH = 8
 
@@ -79,7 +79,8 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
   const signup = register && !admin
   const [invited, setInvited] = useState(live && signup && new URLSearchParams(location.search).get('invite') === '1')
   const receivedInvite = live && admin && new URLSearchParams(location.search).get('invite') === '1'
-  const [step, advance] = useState<Step>(receivedInvite ? 'code' : signup ? 'email' : 'password')
+  const [inviteHash, setInviteHash] = useState(() => receivedInvite ? takeAdminInviteHash() : null)
+  const [step, advance] = useState<Step>(inviteHash ? 'admin-link' : receivedInvite ? 'code' : signup ? 'email' : 'password')
   const [emailFlow, setEmailFlow] = useState<EmailFlow>(receivedInvite ? 'admin-invite' : signup ? 'signup' : 'recovery')
   const [resendAt, setResendAt] = useState(0)
   const [resendSeconds, setResendSeconds] = useState(0)
@@ -91,7 +92,9 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
     [visible, reveal] = useState(false)
   const [otp, code] = useState(''),
     [factor, setFactor] = useState('')
-  const [error, warn] = useState(''),
+  const [error, warn] = useState(inviteHash === ''
+    ? t('邀請連結不完整，請改用信中的驗證碼。', 'This link is incomplete. Enter the code in the email.', '招待リンクが不完全です。メールの認証コードを入力してください。')
+    : ''),
     [busy, spin] = useState(false)
   const [enrollment, enroll] = useState<{ qr: string; key: string } | null>(null)
   const [returnPair, restorePair] = useState('')
@@ -105,6 +108,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
       ? t('管理員登入', 'Admin sign in', '管理者ログイン')
       : t('登入商家帳號', 'Merchant sign in', '店舗ログイン'),
     code: t('驗證電子郵件', 'Verify your email', 'メールアドレスの確認'),
+    'admin-link': t('管理員邀請', 'Administrator invitation', '管理者への招待'),
     'admin-access': t('信箱已驗證', 'Email verified', 'メール認証完了'),
     'new-password': t('設定登入密碼', 'Create your password', 'パスワードを設定'),
     register: invited ? t('完成帳號啟用', 'Activate account', 'アカウントを有効化') : t('完成商家申請', 'Complete registration', '登録申請の完了'),
@@ -118,6 +122,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
       ? t('登入', 'Sign in', 'ログイン')
       : t('進入示範帳號', 'Enter demo account', 'デモアカウントへ'),
     code: t('驗證信箱', 'Verify email', '認証する'),
+    'admin-link': t('接受邀請', 'Accept invitation', '招待を承認'),
     'admin-access': t('重試權限檢查', 'Retry access check', '権限確認を再試行'),
     'new-password': admin && emailFlow === 'admin-invite'
       ? t('設定密碼', 'Set password', 'パスワードを設定')
@@ -141,6 +146,11 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
       : emailFlow === 'recovery'
       ? t('請輸入最新「密碼設定驗證碼」郵件的 8 位數。', 'Enter the 8 digits from the latest password setup email.', '最新のパスワード設定メールに記載の8桁を入力してください。')
       : t('請輸入最新郵件的 8 位數驗證碼。', 'Enter the 8-digit code from your latest email.', '最新のメールの8桁のコードを入力してください。'),
+    'admin-link': t(
+      '接受邀請後，請設定密碼和雙重驗證，即可進入平台管理中心。',
+      'Accept your invitation, then set up a password and two-factor authentication to enter the admin center.',
+      '招待を承認し、パスワードと二要素認証を設定すると管理画面を利用できます。',
+    ),
     'admin-access': t(
       '正在確認管理員權限。不需再次輸入驗證碼。',
       'Checking administrator access. No new verification code is needed.',
@@ -314,6 +324,35 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
     spin(true)
     try {
       const auth = client.auth
+      if (step === 'admin-link') {
+        // Only exchange the one-time credential on explicit acceptance. A mail
+        // scanner or link preview must not sign in or consume the invitation.
+        if (!inviteHash) { advance('code'); return }
+        const { data, error } = await auth.verifyOtp({ token_hash: inviteHash, type: 'email' })
+        if (error) {
+          if (!error.status || error.status === 429 || error.status >= 500) throw error
+          setInviteHash(null)
+          advance('code')
+          warn(t(
+            '連結已失效或已使用。請確認是最新的邀請信，或重新寄送。',
+            'This link is invalid or already used. Check the latest invitation or request a new email.',
+            'リンクが無効または使用済みです。最新の招待メールを確認するか、再送信してください。',
+          ))
+          return
+        }
+        setInviteHash(null)
+        const verifiedEmail = data.user?.email?.trim().toLowerCase()
+        if (!verifiedEmail || !data.session?.access_token ||
+            data.session.user.email?.toLowerCase() !== verifiedEmail) {
+          if (data.session) await auth.signOut({ scope: 'local' }).catch(() => {})
+          advance('code')
+          warn(t('無法確認受邀信箱，請改用驗證碼。', 'Could not verify the invited email. Use the code instead.', '招待先を確認できません。認証コードを使用してください。'))
+          return
+        }
+        mail(verifiedEmail)
+        await finishAdminEmail(auth, data.session.access_token)
+        return
+      }
       if (step === 'email' || recover || resend) {
         if (!addr) {
           warn(t('請先填寫 Email。', 'Enter your email first.', 'メールアドレスを入力してください。'))
@@ -426,6 +465,8 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
             '通信に失敗しました。もう一度お試しください。',
           ),
         )
+      else if (step === 'admin-link')
+        warn(t('暫時無法驗證連結，請稍後重試或改用驗證碼。', 'Unable to verify the link right now. Try again later or use the code.', 'リンクを確認できません。後ほど再試行するか、認証コードを使用してください。'))
       else if (ex instanceof Error && ex.message === 'not_invited')
         warn(t('找不到此 Email 的商家邀請，請聯絡平台管理員。', 'No invitation for this email. Contact the platform administrator.', 'このメールへの招待がありません。管理者にお問い合わせください。'))
       else if (resend)
@@ -473,7 +514,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
           </span>
         </div>
         <div key={step} className="au-heading">
-          {verify && (step === 'totp' ? <ShieldCheck size={26} /> : <MailCheck size={26} />)}
+          {(verify || step === 'admin-link') && (step === 'totp' ? <ShieldCheck size={26} /> : <MailCheck size={26} />)}
           <h1>
             {enrollment ? t('設定驗證器', 'Set up your authenticator', '認証アプリを設定') : text[step]}
           </h1>
@@ -486,7 +527,8 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
                 )
               : message[step]}
           </p>
-          {(verify || step === 'admin-access') && !(step === 'code' && admin && emailFlow === 'admin-invite') && <b>{email}</b>}
+          {(verify || step === 'admin-access' || (setPass && admin && emailFlow === 'admin-invite')) &&
+            !(step === 'code' && admin && emailFlow === 'admin-invite') && <b>{email}</b>}
         </div>
         {missing && (
           <p className="au-error" role="alert">
@@ -611,6 +653,13 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
                 </>
               )}
             </button>
+            {step === 'admin-link' && (
+              <button type="button" className="btn ghost" disabled={busy} onClick={() => {
+                setInviteHash(null); warn(''); advance('code')
+              }}>
+                {t('改用驗證碼', 'Use verification code instead', '認証コードを使用')}
+              </button>
+            )}
             {signup && live && step === 'email' && (
               <button type="button" className="btn ghost" disabled={busy} onClick={() => { warn(''); setInvited(!invited) }}>
                 {invited ? t('一般商家註冊', 'Standard registration', '通常の店舗登録') : t('已有平台邀請？啟用帳號', 'Invited? Activate account', '招待済み？アカウントを有効化')}
@@ -681,7 +730,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
               : t('註冊新商家', 'Register your company', '店舗を登録')}
           </button>
         )}
-        {admin && !verify && step !== 'admin-access' && (
+        {admin && !verify && step !== 'admin-access' && step !== 'admin-link' && (
           <button className="btn ghost" disabled={busy} onClick={() => go('login')}>
             {t('商家登入', 'Merchant sign in', '店舗ログイン')}
           </button>

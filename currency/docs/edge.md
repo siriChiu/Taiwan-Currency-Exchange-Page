@@ -117,9 +117,15 @@ PGlite 使用單一資料庫連線，並未模擬多連線鎖競爭。正式開�
 - 超級管理員：全部平台功能，以及新增、調整和移除管理員。
 - 一般管理員：商家管理、行情更新及 Banner 管理；不可管理其他管理員。
 - 唯讀管理員：只可查看商家、行情及 Banner。
-- 建立邀請後，Worker 使用現有 Supabase Auth Email OTP 與 SMTP 自動寄送驗證信，不需新增 service role 或寄信金鑰。收件者前往 `https://currency.corewise.me/admin?invite=1`（或在管理員登入頁點選「收到管理員邀請」），直接輸入收到的 8 位數驗證碼，再設定密碼與 TOTP。勿先申請另一封信，以免舊碼失效。若未收到，超級管理員可在待啟用項目重新寄送；寄送異常不會撤銷邀請。寄送服務接受不表示郵件必定送達。
+- 建立邀請後，Worker 使用現有 Supabase Auth Email OTP 與 SMTP 自動寄送驗證信，不需新增 service role 或寄信金鑰。收件者點信內「開啟管理員邀請」，在頁面確認「接受邀請」才會換取工作階段，再設定密碼與 TOTP。也可前往 `https://currency.corewise.me/admin?invite=1`，輸入受邀 Email 與 8 位數驗證碼。管理員複製的是備用的輸入頁網址，無法取得收件者的一次性連結。勿先申請另一封信，以免舊碼失效。若未收到，超級管理員可在待啟用項目重新寄送；寄送異常不會撤銷邀請。寄送服務接受不表示郵件必定送達。
 - 超級管理員不能在介面修改自己的權限或移除自己。移除只撤銷平台權限，不刪除 Auth 帳號。每次 API 呼叫均依當前資料庫角色判斷權限。管理員邀請、啟用、角色變更、撤銷都寫入受保護的 `cw.admin_audit`。
 - `GET /api/admin/permissions` 需 MFA；`GET/POST/PATCH/DELETE /api/admin/members` 及 `POST /api/admin/members/resend` 限超級管理員；只有待啟用邀請可重寄，受寄信速率限制。修改與移除需附目前角色、狀態及 Email，過期編輯會回傳衝突，防止誤覆蓋。
+
+### 正式邀請信範本
+
+Supabase Auth 的 Confirm sign up 與 Magic link or OTP 兩份範本依 `.RedirectTo` 決定版型。第一封供未註冊的信箱使用，第二封涵蓋既有帳號。使用 `node scripts/admin-invite-template.mjs confirmation|magic_link subject|body` 產生相應主旨或內文。兩份皆以管理員專屬範本為條件分支，保留原商家信件。密碼重設另走 Recovery，不套用此條件。以 Supabase 儀表板更新時，先部署前端與 `/corewise-mail.png`，再貼入並確認儲存。
+
+僅 `https://currency.corewise.me/admin` 使用邀請版型。此值僅選擇郵件內容，不代表管理權限。連結憑證置於 URL fragment，啟用頁在讀取公開設定前即移除它，不把它寫入本機儲存或傳給 Worker。由收件者按鈕確認後才發出 Supabase `verifyOtp`。使用已驗證身分再次向 `/api/admin/access` 核對資料庫授權，取消的邀請不會取得權限。不要把真實邀請連結存放在記錄、測試或分析服務中。
 
 ## 連線版補充
 
