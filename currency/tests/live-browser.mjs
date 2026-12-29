@@ -83,7 +83,7 @@ let fresh = true,
   authLogouts = 0
 const passwords = new Map()
 const invitations = []
-let adminRole = 'super_admin'
+let adminRole = 'super_admin', adminMail = 'accepted', adminInviteSends = 0, authOtpRequests = 0
 const adminMembers = [
   {email:reviewer,role:'super_admin',status:'active',self:true},
   {email:'existing-admin@example.test',role:'admin',status:'active',self:false},
@@ -167,17 +167,24 @@ await context.route('**/*', async (route) => {
         failAdminAccessOnce = false
         return response({ error: 'service_error' }, 503)
       }
-      return user.email === reviewer ? response({ allowed: true }) : response({ error: 'forbidden' }, 403)
+      const row = adminMembers.find(r=>r.email===user.email && r.status==='pending')
+      if (row) { row.status='active'; adminRole=row.role; return response({allowed:true}) }
+      return user.email === reviewer || adminMembers.some(r=>r.email===user.email&&r.status==='active') ? response({ allowed: true }) : response({ error: 'forbidden' }, 403)
     }
     if (path === '/api/admin/feed')
       return response({ observedAt: null, fresh: false, current: false, count: 0 })
     if (path === '/api/admin/permissions')
-      return challenge ? response({role:adminRole,email:reviewer}) : response({error:'mfa_required'},403)
+      return challenge ? response({role:adminRole,email:user.email}) : response({error:'mfa_required'},403)
     if (path === '/api/admin/members') {
       if (!challenge || adminRole !== 'super_admin') return response({error:'forbidden'},403)
       if (req.method() === 'GET') return response(adminMembers)
       const data = req.postDataJSON()
-      if (req.method() === 'POST') adminMembers.push({email:data.email,role:data.role,status:'pending',self:false})
+      if (req.method() === 'POST') {
+        adminMembers.push({email:data.email,role:data.role,status:'pending',self:false})
+        adminInviteSends++
+        otpEmail=data.email; otpType='email'
+        return response({ok:true,mail:adminMail})
+      }
       if (req.method() === 'PATCH') {
         const row=adminMembers.find(r=>r.email===data.email)
         assert.equal(row.role,data.expectedRole)
@@ -185,6 +192,13 @@ await context.route('**/*', async (route) => {
       }
       if (req.method() === 'DELETE') adminMembers.splice(adminMembers.findIndex(r=>r.email===data.email),1)
       return response({ok:true})
+    }
+    if (path === '/api/admin/members/resend') {
+      if (!challenge || adminRole!=='super_admin') return response({error:'forbidden'},403)
+      const {email}=req.postDataJSON()
+      if (!adminMembers.some(r=>r.email===email&&r.status==='pending')) return response({error:'not_found'},404)
+      adminInviteSends++; otpEmail=email; otpType='email'
+      return response({ok:true,mail:adminMail})
     }
     if (path === '/api/admin/invitations') {
       if (!challenge) return response({ error: 'mfa_required' }, 403)
@@ -206,6 +220,7 @@ await context.route('**/*', async (route) => {
   }
   if (url.origin === auth) {
     if (path === '/auth/v1/otp') {
+      authOtpRequests++
       const data = req.postDataJSON()
       const redirect = new URL(url.searchParams.get('redirect_to'))
       otpEmail = data.email
@@ -416,10 +431,19 @@ try {
   await management.getByRole('button',{name:'新增管理員'}).click()
   await management.getByLabel('管理員 Email').fill('new-admin@example.test')
   await management.getByLabel('管理員權限').selectOption('viewer')
-  await management.getByRole('button',{name:'建立邀請'}).click()
+  await management.getByRole('button',{name:'建立並寄送邀請'}).click()
   const newAdmin=management.locator('.au-item').filter({hasText:'new-admin@example.test'})
   await expect(newAdmin).toContainText('唯讀管理員')
   await expect(newAdmin).toContainText('待啟用')
+  await expect(management).toContainText('驗證信已交付寄送服務')
+  assert.equal(adminInviteSends,1)
+  adminMail='failed'
+  await newAdmin.getByRole('button',{name:'重新寄送邀請'}).click()
+  await expect(management).toContainText('驗證信未能寄送')
+  adminMail='accepted'
+  await newAdmin.getByRole('button',{name:'重新寄送邀請'}).click()
+  await expect(management).toContainText('驗證信已交付寄送服務')
+  assert.equal(adminInviteSends,3)
   await newAdmin.getByRole('button',{name:'設定權限'}).click()
   await newAdmin.getByLabel('新權限').selectOption('admin')
   await newAdmin.getByRole('button',{name:'確認變更權限'}).click()
@@ -527,6 +551,36 @@ try {
   assert.equal(passwords.get('invite@example.test'),'merchant-fixture-pass')
   assert.equal(store.limit,9)
   assert.equal(store.approved,true)
+  // A recipient can use the OTP that was already sent by a super-admin.
+  // No browser-side request may generate a replacement OTP before verification.
+  await p.goto(app+'/app/billing')
+  await heading('帳號與設定')
+  await button('登出').click()
+  await heading('登入商家帳號')
+  challenge=false
+  user.factors=[]
+  const invitedAdmin='received-admin@example.test'
+  adminMembers.push({email:invitedAdmin,role:'viewer',status:'pending',self:false})
+  otpEmail=invitedAdmin; otpType='email'
+  const beforeAuthOTP=authOtpRequests
+  await p.goto(app+'/admin')
+  await heading('管理員登入')
+  await button('收到管理員邀請').click()
+  await heading('驗證電子郵件')
+  await p.getByLabel('Email',{exact:true}).fill(invitedAdmin)
+  await p.getByLabel('驗證碼').fill('12345678')
+  await button('驗證信箱').click()
+  await heading('設定登入密碼')
+  assert.equal(authOtpRequests,beforeAuthOTP)
+  await p.locator('input[type=password]').fill('invited-admin-fixture-password')
+  await button('設定密碼').click()
+  await heading('設定驗證器')
+  await p.getByLabel('驗證碼').fill('111111')
+  await button('驗證並登入').click()
+  await heading('平台管理中心')
+  await expect(p.locator('.au-current-role')).toContainText('唯讀管理員')
+  assert.equal(passwords.get(invitedAdmin),'invited-admin-fixture-password')
+  assert.equal(authOtpRequests,beforeAuthOTP)
   assert.deepEqual(errors, [])
   console.log(
     'Live UI with mocked HTTP: PKCE signup, email OTP recovery, review, missing rates, first setup, autosave, pairing, first admin email setup, admin MFA and no subscriptions passed.',

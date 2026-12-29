@@ -1,7 +1,7 @@
 import { fetchBankRates } from './bot'
 import { fetchMirror } from './mirror'
 import { forClaim, forView, issueChallenge, limit } from './pairing'
-import { ensure, Failure, feed, object, publication, registration, merchantInvitation, review, uuid, appearanceChange, bannerUpload, adminMember } from './validation'
+import { ensure, Failure, feed, object, publication, registration, merchantInvitation, review, uuid, appearanceChange, bannerUpload, adminMember, adminEmail } from './validation'
 
 export interface Env {
   ASSETS: Fetcher
@@ -178,6 +178,33 @@ function validClientKey(key: string) {
   }
 }
 
+// Send the same email OTP used by the existing verification flow, with the
+// public Auth key only. Do not use an admin service key or the inviter's
+// session; the recipient verifies the code in their own browser.
+async function sendAdminInvite(env: Env, email: string, actor: string) {
+  try {
+    ensure(validClientKey(env.SUPABASE_ANON_KEY), 503, 'not_configured')
+    await limit(env.PAIR_REQUESTS, 'admin-mail:' + actor)
+    const url = new URL('/auth/v1/otp', endpoint(env.SUPABASE_URL))
+    // This is the existing allowlisted production redirect. The emailed OTP
+    // (not a PKCE link generated in another user's browser) is the activation.
+    url.searchParams.set('redirect_to', 'https://currency.corewise.me/admin')
+    const response = await upstreamFetch(url.toString(), {
+      method: 'POST',
+      headers: { apikey: env.SUPABASE_ANON_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, create_user: true, data: {} }),
+    }, 10000, 'auth')
+    await response.body?.cancel()
+    return response.ok ? 'accepted' : 'failed'
+  } catch (error) {
+    // Never roll back a committed invitation just because email failed.
+    // No upstream response, exception detail or recipient address is exposed.
+    if (error instanceof Failure && ['rate_limited','auth_upstream_429'].includes(error.message))
+      return 'rate_limited'
+    return 'unconfirmed'
+  }
+}
+
 async function api(req: Request, env: Env) {
   const url = new URL(req.url)
   const origin = req.headers.get('origin')
@@ -270,9 +297,25 @@ async function api(req: Request, env: Env) {
     if (url.pathname === '/api/admin/permissions' && req.method === 'GET') return call('admin_permissions')
     if (url.pathname === '/api/admin/members') {
       if (req.method === 'GET') return call('admin_members')
-      if (req.method === 'POST') return call('admin_invite', adminMember(await body(4096), 'invite'))
+      if (req.method === 'POST') {
+        const input = adminMember(await body(4096), 'invite')
+        // The database enforces super-admin permissions, MFA, uniqueness,
+        // and conflicts with merchant identities before any email is sent.
+        const result = await rpc(env, 'admin_invite', input, id)
+        ensure(object(result.result).ok === true, 503, 'service_error')
+        return json({ ok: true, mail: await sendAdminInvite(env, input.email, id.actor) })
+      }
       if (req.method === 'PATCH') return call('admin_role', adminMember(await body(4096), 'role'))
       if (req.method === 'DELETE') return call('admin_remove', adminMember(await body(4096), 'remove'))
+    }
+    if (url.pathname === '/api/admin/members/resend' && req.method === 'POST') {
+      const email = adminEmail((await body(1024)).email)
+      // This list is super-admin-only. Resending never creates a new
+      // permission, reactivates cancelled grants, or sends to active admins.
+      const result = (await rpc(env, 'admin_members', {}, id)).result
+      ensure(Array.isArray(result), 503, 'service_error')
+      ensure(result.some(row => row?.email === email && row?.status === 'pending'), 404, 'not_found')
+      return json({ ok: true, mail: await sendAdminInvite(env, email, id.actor) })
     }
     if (url.pathname === '/api/admin/banner') {
       if (req.method === 'GET') return call('banner_get')

@@ -111,9 +111,14 @@ export function merchantInvitation(body: Record<string, unknown>) {
   return { company: label(body.company, 80), contact: label(body.contact, 80), email, limit }
 }
 
-export function adminMember(body: Record<string, unknown>, operation: 'invite' | 'role' | 'remove') {
-  const email = label(body.email, 254).toLowerCase()
+export function adminEmail(value: unknown) {
+  const email = label(value, 254).toLowerCase()
   ensure(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))
+  return email
+}
+
+export function adminMember(body: Record<string, unknown>, operation: 'invite' | 'role' | 'remove') {
+  const email = adminEmail(body.email)
   const validRole = (role: unknown) => role === 'super_admin' || role === 'admin' || role === 'viewer'
   const { role, expectedRole, status } = body
   if (operation !== 'remove') ensure(validRole(role))

@@ -78,8 +78,9 @@ export function Auth(props: AuthProps) {
 function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps) {
   const signup = register && !admin
   const [invited, setInvited] = useState(live && signup && new URLSearchParams(location.search).get('invite') === '1')
-  const [step, advance] = useState<Step>(signup ? 'email' : 'password')
-  const [emailFlow, setEmailFlow] = useState<EmailFlow>(signup ? 'signup' : 'recovery')
+  const receivedInvite = live && admin && new URLSearchParams(location.search).get('invite') === '1'
+  const [step, advance] = useState<Step>(receivedInvite ? 'code' : signup ? 'email' : 'password')
+  const [emailFlow, setEmailFlow] = useState<EmailFlow>(receivedInvite ? 'admin-invite' : signup ? 'signup' : 'recovery')
   const [resendAt, setResendAt] = useState(0)
   const [resendSeconds, setResendSeconds] = useState(0)
   const submitting = useRef(false)
@@ -118,7 +119,9 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
       : t('進入示範帳號', 'Enter demo account', 'デモアカウントへ'),
     code: t('驗證信箱', 'Verify email', '認証する'),
     'admin-access': t('重試權限檢查', 'Retry access check', '権限確認を再試行'),
-    'new-password': signup
+    'new-password': admin && emailFlow === 'admin-invite'
+      ? t('設定密碼', 'Set password', 'パスワードを設定')
+      : signup
       ? invited ? t('設定密碼並啟用', 'Set password and activate', 'パスワードを設定して有効化') : t('設定密碼並送審', 'Set password and submit', 'パスワードを設定して申請')
       : t('更新密碼', 'Update password', 'パスワードを変更'),
     register: t('重新提交', 'Retry registration', '申請を再送信'),
@@ -133,7 +136,9 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
     password: admin
       ? t('限已授權的管理員使用。', 'Authorized administrators only.', '管理者専用です。')
       : t('管理收購價與店內螢幕。', 'Manage your rates and displays.', '買取レートと画面を管理します。'),
-    code: emailFlow === 'recovery'
+    code: admin && emailFlow === 'admin-invite'
+      ? t('輸入受邀的 Email 與邀請信中的 8 位數驗證碼。', 'Enter your invited email and the 8-digit code in your invitation email.', '招待されたメールアドレスと招待メールの8桁のコードを入力してください。')
+      : emailFlow === 'recovery'
       ? t('請輸入最新「密碼設定驗證碼」郵件的 8 位數。', 'Enter the 8 digits from the latest password setup email.', '最新のパスワード設定メールに記載の8桁を入力してください。')
       : t('請輸入最新郵件的 8 位數驗證碼。', 'Enter the 8-digit code from your latest email.', '最新のメールの8桁のコードを入力してください。'),
     'admin-access': t(
@@ -481,7 +486,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
                 )
               : message[step]}
           </p>
-          {(verify || step === 'admin-access') && <b>{email}</b>}
+          {(verify || step === 'admin-access') && !(step === 'code' && admin && emailFlow === 'admin-invite') && <b>{email}</b>}
         </div>
         {missing && (
           <p className="au-error" role="alert">
@@ -521,7 +526,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
                 </label>
               </>
             )}
-            {(step === 'email' || (login && live)) && (
+            {(step === 'email' || (login && live) || (step === 'code' && admin && emailFlow === 'admin-invite')) && (
               <label>
                 Email
                 <input
@@ -612,9 +617,17 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
               </button>
             )}
             {login && live && admin && (
+              <button type="button" className="btn" disabled={busy} onClick={() => {
+                warn(''); secret(''); code(''); setEmailFlow('admin-invite'); advance('code')
+              }}>
+                {t('收到管理員邀請', 'Received an admin invitation', '管理者の招待を受け取った方')}
+              </button>
+            )}
+            {login && live && admin && (
               <button type="button" className="btn ghost" disabled={busy} onClick={() => {
                 warn('')
                 secret('')
+                setEmailFlow('recovery')
                 advance('email')
               }}>
                 {t('首次設定／忘記密碼', 'First-time setup / reset password', '初期設定・パスワード再設定')}
@@ -652,6 +665,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
                   } else forgetPending()
                   warn('')
                   code('')
+                  if (admin) setEmailFlow('recovery')
                   advance(signup ? 'email' : 'password')
                 }}
               >

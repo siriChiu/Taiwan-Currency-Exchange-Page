@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { Check, Copy, Plus, RefreshCw, ShieldCheck, UserRoundX } from 'lucide-react'
+import { Copy, Mail, Plus, RefreshCw, ShieldCheck, UserRoundX } from 'lucide-react'
 import { api } from './live'
 import type { AdminMember, AdminRole } from './types'
 
@@ -36,7 +36,7 @@ export function AdminMembers() {
   const [role, setRole] = useState<AdminRole>('admin')
   const [edit, setEdit] = useState<{ row: AdminMember; role: AdminRole; remove: boolean } | null>(null)
   const [denied, setDenied] = useState(false)
-  const activation = location.origin + '/admin'
+  const activation = location.origin + '/admin?invite=1'
   const active = rows.filter(row => row.status === 'active')
   const pending = rows.filter(row => row.status === 'pending')
   function report(e: unknown) {
@@ -46,6 +46,7 @@ export function AdminMembers() {
       setError('權限已變更，請重新整理管理中心或重新登入。')
     } else if (code === 'conflict') setError('此信箱已有帳號或邀請，或資料已變更。請重新整理後確認。')
     else if (code === 'self_admin' || code === 'last_super_admin') setError('不可移除或調整自己的管理員權限，須保留超級管理員。')
+    else if (code === 'not_found') setError('此邀請已啟用或已取消，請重新整理。')
     else if (code === 'invalid') setError('請確認 Email 和權限設定。')
     else setError('暫時無法完成，請重試。')
   }
@@ -70,9 +71,26 @@ export function AdminMembers() {
       await load()
     } catch (e) { report(e) } finally { setBusy(false) }
   }
+  async function sendInvitation(resendEmail?: string) {
+    if (busy || denied) return
+    setBusy(true); setError(''); setNotice('')
+    try {
+      const result = await api<{ok: boolean; mail: string}>(
+        resendEmail ? '/admin/members/resend' : '/admin/members', 'POST',
+        resendEmail ? {email: resendEmail} : {email: email.trim().toLowerCase(), role},
+      )
+      setAdding(false); setEmail('')
+      const prefix = resendEmail ? '' : '已建立管理員邀請。'
+      if (result.mail === 'accepted') setNotice(prefix + '驗證信已交付寄送服務。請對方至管理中心點選「收到管理員邀請」，輸入信中的驗證碼。')
+      else if (result.mail === 'rate_limited') setNotice(prefix + '寄信次數受限，請至少等 60 秒再重新寄送。')
+      else if (result.mail === 'failed') setNotice(prefix + '驗證信未能寄送，請使用重新寄送。')
+      else setNotice(prefix + '暫時無法確認寄送結果，請先確認收件匣，再重新寄送。')
+      await load()
+    } catch (e) { report(e) } finally { setBusy(false) }
+  }
   function invite(e: FormEvent) {
     e.preventDefault()
-    void mutate('POST', {email: email.trim().toLowerCase(), role}, '已建立邀請，請將管理中心連結提供給新管理員。')
+    void sendInvitation()
   }
   async function copy() {
     try { await navigator.clipboard.writeText(activation); setNotice('已複製管理中心連結。') }
@@ -102,10 +120,10 @@ export function AdminMembers() {
       <h3>邀請管理員</h3>
       <label>管理員 Email<input className="field" type="email" required maxLength={254} value={email} onChange={e=>setEmail(e.target.value)} /></label>
       <RoleSelect value={role} change={setRole} />
-      <p className="muted">新管理員使用 Email 驗證、設定密碼及雙重驗證啟用帳號。請使用非商家帳號。</p>
+      <p className="muted">系統會自動寄出驗證信。新管理員須驗證信箱、設定密碼及雙重驗證。請使用非商家帳號。</p>
       <div className="actions">
         <button className="btn" type="button" disabled={busy} onClick={()=>setAdding(false)}>取消</button>
-        <button className="btn primary" disabled={busy} type="submit"><Check size={16} /> 建立邀請</button>
+        <button className="btn primary" disabled={busy} type="submit"><Mail size={16} /> 建立並寄送邀請</button>
       </div>
     </form>}
     {busy && <p role="status" className="muted">更新中</p>}
@@ -118,7 +136,10 @@ export function AdminMembers() {
           <div className="au-role-label"><ShieldCheck size={14} /> {roleNames[row.role]}<span className="muted"> · {row.self ? '你自己' : row.status === 'pending' ? '待啟用' : '已啟用'}</span></div>
         </div>
         {!row.self && <div className="actions au-member-actions">
-          {row.status === 'pending' && <button className="btn" onClick={copy}><Copy size={16} /> 複製啟用連結</button>}
+          {row.status === 'pending' && <>
+            <button className="btn" disabled={busy} onClick={()=>void sendInvitation(row.email)}><Mail size={16} /> 重新寄送邀請</button>
+            <button className="btn" disabled={busy} onClick={copy}><Copy size={16} /> 複製啟用連結</button>
+          </>}
           <button className="btn" disabled={busy} onClick={()=>{setAdding(false);setEdit({row,role:row.role,remove:false});setError('')}}>設定權限</button>
           <button className="btn ghost" disabled={busy} onClick={()=>{setAdding(false);setEdit({row,role:row.role,remove:true});setError('')}}><UserRoundX size={16} /> {row.status === 'pending' ? '取消邀請' : '移除'}</button>
         </div>}

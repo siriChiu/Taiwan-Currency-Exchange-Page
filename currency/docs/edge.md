@@ -117,9 +117,9 @@ PGlite 使用單一資料庫連線，並未模擬多連線鎖競爭。正式開�
 - 超級管理員：全部平台功能，以及新增、調整和移除管理員。
 - 一般管理員：商家管理、行情更新及 Banner 管理；不可管理其他管理員。
 - 唯讀管理員：只可查看商家、行情及 Banner。
-- 建立邀請後請將管理中心網址提供給新管理員，由對方自行完成 Email 驗證、密碼與 TOTP 設定。此操作不會主動寄送邀請信。
+- 建立邀請後，Worker 使用現有 Supabase Auth Email OTP 與 SMTP 自動寄送驗證信，不需新增 service role 或寄信金鑰。收件者前往 `https://currency.corewise.me/admin?invite=1`（或在管理員登入頁點選「收到管理員邀請」），直接輸入收到的 8 位數驗證碼，再設定密碼與 TOTP。勿先申請另一封信，以免舊碼失效。若未收到，超級管理員可在待啟用項目重新寄送；寄送異常不會撤銷邀請。寄送服務接受不表示郵件必定送達。
 - 超級管理員不能在介面修改自己的權限或移除自己。移除只撤銷平台權限，不刪除 Auth 帳號。每次 API 呼叫均依當前資料庫角色判斷權限。管理員邀請、啟用、角色變更、撤銷都寫入受保護的 `cw.admin_audit`。
-- `GET /api/admin/permissions` 需 MFA；`GET/POST/PATCH/DELETE /api/admin/members` 限超級管理員。修改與移除需附目前角色、狀態及 Email，過期編輯會回傳衝突，防止誤覆蓋。
+- `GET /api/admin/permissions` 需 MFA；`GET/POST/PATCH/DELETE /api/admin/members` 及 `POST /api/admin/members/resend` 限超級管理員；只有待啟用邀請可重寄，受寄信速率限制。修改與移除需附目前角色、狀態及 Email，過期編輯會回傳衝突，防止誤覆蓋。
 
 ## 連線版補充
 
