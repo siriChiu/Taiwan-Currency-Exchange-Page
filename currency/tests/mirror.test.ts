@@ -45,7 +45,7 @@ test('An hour-old but still usable CDN batch never hides a newer posting or dela
   let respond!: (res: Response) => void
   const slowResponse = new Promise<Response>(resolve => { respond = resolve })
   const http = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    assert.equal(init.redirect, 'error')
+    assert.equal(init.redirect, 'manual')
     assert.equal(new Headers(init.headers).get('authorization'), null)
     assert.equal(new Headers(init.headers).get('cache-control'), 'no-cache')
     return url === mirrorUrl ? slowResponse : Response.json(raw)
@@ -73,6 +73,8 @@ test('A broken endpoint cannot displace valid data; conflicting or unverifiable 
   assert.equal((await fetchMirror(now)).observedAt, valid.sourcePublishedAt)
   http.mock.mockImplementation(async (url: string) => Response.json(url === mirrorUrl ? valid : conflict))
   await assert.rejects(fetchMirror(now),/mirror_conflict/)
+  http.mock.mockImplementation(async () => Response.redirect('https://elsewhere.example.test/', 302))
+  await assert.rejects(fetchMirror(now),/mirror_unavailable/)
   http.mock.mockImplementation(async () => Response.json({...valid, base:'USD'}))
   await assert.rejects(fetchMirror(now),/mirror_unavailable/)
 })

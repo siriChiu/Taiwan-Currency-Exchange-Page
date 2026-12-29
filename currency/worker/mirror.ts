@@ -66,7 +66,7 @@ async function readMirror(url: string, now: number) {
   try {
     const response = await fetch(url, {
       headers: { Accept: 'application/json', 'Cache-Control': 'no-cache', 'User-Agent': 'Corewise-Currency/1.0' },
-      redirect: 'error',
+      redirect: 'manual',
       signal: controller.signal,
     })
     return parseMirror(await readLimited(response), now)

@@ -99,7 +99,7 @@ export async function fetchBankRates(now: number) {
   try {
     const response = await fetch(bankPage, {
       headers: { Accept: 'text/html', 'Cache-Control': 'no-cache' },
-      redirect: 'error',
+      redirect: 'manual',
       signal: controller.signal,
     })
     return parseBankPage(await readPage(response), now)

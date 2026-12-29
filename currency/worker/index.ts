@@ -400,7 +400,7 @@ async function getRates(env: Env) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 15000)
   try {
-    const response = await fetch(endpoint(env.RATES_URL), { headers, redirect: 'error', signal: controller.signal })
+    const response = await fetch(endpoint(env.RATES_URL), { headers, redirect: 'manual', signal: controller.signal })
     ensure(response.ok, 503, 'source_unavailable')
     return feed(await readJSON(response, 32000), Date.now())
   } finally { clearTimeout(timer) }
