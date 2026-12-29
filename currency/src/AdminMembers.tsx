@@ -44,7 +44,7 @@ export function AdminMembers() {
     if (['unauthorized','forbidden','mfa_required','unverified'].includes(code)) {
       setRows([]); setEdit(null); setAdding(false); setDenied(true)
       setError('權限已變更，請重新整理管理中心或重新登入。')
-    } else if (code === 'conflict') setError('此信箱已有帳號或邀請，或資料已變更。請重新整理後確認。')
+    } else if (code === 'conflict') setError('此信箱已有管理權限、待啟用邀請，或資料已變更。請重新整理後確認。')
     else if (code === 'self_admin' || code === 'last_super_admin') setError('不可移除或調整自己的管理員權限，須保留超級管理員。')
     else if (code === 'not_found') setError('此邀請已啟用或已取消，請重新整理。')
     else if (code === 'invalid') setError('請確認 Email 和權限設定。')
@@ -120,7 +120,7 @@ export function AdminMembers() {
       <h3>邀請管理員</h3>
       <label>管理員 Email<input className="field" type="email" required maxLength={254} value={email} onChange={e=>setEmail(e.target.value)} /></label>
       <RoleSelect value={role} change={setRole} />
-      <p className="muted">請使用非商家信箱。邀請信會附上啟用連結和備用驗證碼。</p>
+      <p className="muted">可使用原商家信箱。請邀請本人專用、未共用的帳號。</p>
       <div className="actions">
         <button className="btn" type="button" disabled={busy} onClick={()=>setAdding(false)}>取消</button>
         <button className="btn primary" disabled={busy} type="submit"><Mail size={16} /> 建立並寄送邀請</button>

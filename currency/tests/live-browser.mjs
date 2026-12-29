@@ -318,7 +318,12 @@ const login = async (email, password = 'local-fixture') => {
 const noBilling = async () =>
   expect(p.locator('body')).not.toContainText(/訂閱|付款|試用|查看方案|示範商家/)
 async function adminSignOut(page) {
-  await page.getByRole('button', { name: '登出', exact: true }).click()
+  // The SIGNED_OUT event already renders the login form before location.replace.
+  // Wait for the replacement document as well before navigating again.
+  await Promise.all([
+    page.waitForEvent('framenavigated', frame => frame === page.mainFrame() && frame.url() === app + '/admin'),
+    page.getByRole('button', { name: '登出', exact: true }).click(),
+  ])
   await expect(page.locator('h1')).toHaveText('管理員登入')
   await expect(page).toHaveURL(app + '/admin')
 }
@@ -387,6 +392,168 @@ async function testSecondAdmin() {
     }
   } finally {
     await other.close()
+  }
+}
+async function testDualRoleAdmin() {
+  const email = 'merchant-admin@example.test'
+  const account = browserAccount(email, 'admin', [{ id: 'mock-factor', factor_type: 'totp', status: 'verified' }])
+  const shop = { ...structuredClone(store), approved: true, email, company: '雙重身分銀樓', hasAdmin: true }
+  shop.pub.look.shop = shop.company
+  shop.history = [structuredClone(shop.pub)]
+  const desktop = await browser.newContext({
+    viewport: { width: 1440, height: 900 }, serviceWorkers: 'block', reducedMotion: 'reduce',
+  })
+  desktop.setDefaultTimeout(8000)
+  desktop.on('weberror', (e) => errors.push(e.error().message))
+  const fallback = intercept(account)
+  const beforeEnrollment = enrolls, beforeMail = authOtpRequests
+  const previousOtp = { otpEmail, otpType }
+  otpEmail = email
+  otpType = 'email'
+  let verified = false, accessChecks = 0, permissionReads = 0, passwordWrites = 0, merchantReads = 0
+  await desktop.route('**/*', async (route) => {
+    const req = route.request()
+    const { origin, pathname } = new URL(req.url())
+    if (origin === auth && pathname === '/auth/v1/verify' && req.method() === 'POST') {
+      const body = req.postDataJSON()
+      verified = body.email === email && body.type === 'email' && body.token === '12345678'
+    }
+    if (origin === auth && pathname === '/auth/v1/user' && req.method() === 'PUT' &&
+        Object.hasOwn(req.postDataJSON(), 'password')) passwordWrites++
+    if (origin === app && req.method() === 'GET') {
+      if (pathname === '/api/admin/access' && verified) {
+        accessChecks++
+        return route.fulfill({ json: { allowed: true, hasMerchant: true } })
+      }
+      if (pathname === '/api/admin/permissions' && verified && account.challenge) {
+        permissionReads++
+        return route.fulfill({ json: { role: 'admin', email, hasMerchant: true } })
+      }
+      if (pathname === '/api/admin/companies' && verified && account.challenge)
+        return route.fulfill({ json: [shop, store] })
+      if (pathname === '/api/me' && verified) {
+        merchantReads++
+        return route.fulfill({ json: shop, headers: { 'X-Source-Fresh': '1' } })
+      }
+    }
+    return fallback(route)
+  })
+  try {
+    const page = await desktop.newPage()
+    const click = (name) => page.getByRole('button', { name, exact: true }).click()
+    await page.goto(app + '/admin?invite=1')
+    await page.getByLabel('Email', { exact: true }).fill(email)
+    await page.getByLabel('驗證碼').fill('12345678')
+    await click('驗證信箱')
+    await expect(page.locator('h1')).toHaveText('雙重驗證')
+    assert(verified && accessChecks > 0)
+    assert.equal(permissionReads, 0)
+    await expect(page.locator('input[type=password], .au-enroll')).toHaveCount(0)
+    await page.getByLabel('驗證碼').fill('111111')
+    await click('驗證並登入')
+    await expect(page.locator('h1')).toHaveText('平台管理中心')
+    await expect(page.locator('.au-current-role')).toContainText(email)
+    const own = page.locator('.au-item').filter({ hasText: email })
+    await expect(own).toContainText(shop.company)
+    await expect(own.getByRole('button', { name: '管理', exact: true })).toHaveCount(0)
+    await expect(own.locator('.au-edit')).toHaveCount(0)
+    await expect(page.locator('.au-item').filter({ hasText: store.email })
+      .getByRole('button', { name: '管理', exact: true })).toBeEnabled()
+    await click('商家後台')
+    await expect(page).toHaveURL(app + '/app')
+    await expect(page.locator('.account-link')).toContainText(email)
+    assert(merchantReads > 0)
+    const beforeSwitch = permissionReads
+    await page.locator('.side-nav').getByRole('button', { name: '平台管理', exact: true }).click()
+    await expect(page).toHaveURL(app + '/admin')
+    await expect(page.locator('.au-current-role')).toContainText(email)
+    assert(permissionReads > beforeSwitch, 'returning to admin rechecks the active role')
+    assert.equal(passwordWrites, 0)
+    assert.equal(enrolls, beforeEnrollment)
+    assert.equal(authOtpRequests, beforeMail)
+  } finally {
+    otpEmail = previousOtp.otpEmail
+    otpType = previousOtp.otpType
+    await desktop.close()
+  }
+}
+async function testAdminAddsShop(invited) {
+  const email = invited ? 'admin-with-invite@example.test' : 'admin-applicant@example.test'
+  const account = browserAccount(email, 'admin', [{ id: 'mock-factor', factor_type: 'totp', status: 'verified' }])
+  const password = 'existing-admin-fixture'
+  passwords.set(email, password)
+  const shop = {
+    ...structuredClone(store), email, company: '新增身分銀樓', contact: '林店長',
+    history: [], approved: invited, hasAdmin: true,
+  }
+  shop.pub.look.shop = shop.company
+  const desktop = await browser.newContext({
+    viewport: { width: 1440, height: 900 }, serviceWorkers: 'block', reducedMotion: 'reduce',
+  })
+  desktop.setDefaultTimeout(8000)
+  desktop.on('weberror', (e) => errors.push(e.error().message))
+  const fallback = intercept(account)
+  const registrations = []
+  const beforeMail = authOtpRequests
+  let passwordWrites = 0
+  await desktop.route('**/*', async (route) => {
+    const req = route.request()
+    const { origin, pathname } = new URL(req.url())
+    if (origin === auth && pathname === '/auth/v1/user' && req.method() === 'PUT' &&
+        Object.hasOwn(req.postDataJSON(), 'password')) passwordWrites++
+    if (origin === app && pathname === '/api/admin/access')
+      return route.fulfill({ json: { allowed: true } })
+    if (origin === app && account.challenge) {
+      const hasMerchant = registrations.length > 0
+      if (pathname === '/api/admin/permissions') {
+        const membership = hasMerchant ? { hasMerchant: true } : invited ? { hasMerchantInvite: true } : {}
+        return route.fulfill({ json: { role: 'admin', email, ...membership } })
+      }
+      if (req.method() === 'POST' && ['/api/register/invited', '/api/register'].includes(pathname)) {
+        registrations.push({ path: pathname, body: req.postDataJSON() })
+        return route.fulfill({ json: shop, headers: { 'X-Source-Fresh': '1' } })
+      }
+      if (pathname === '/api/me') return hasMerchant
+        ? route.fulfill({ json: shop, headers: { 'X-Source-Fresh': '1' } })
+        : route.fulfill({ status: 403, json: { error: 'forbidden' } })
+    }
+    return fallback(route)
+  })
+  try {
+    const page = await desktop.newPage()
+    const click = (name) => page.getByRole('button', { name, exact: true }).click()
+    await page.goto(app + '/admin')
+    await page.getByLabel('Email').fill(email)
+    await page.locator('input[type=password]').fill(password)
+    await click('登入')
+    await expect(page.locator('h1')).toHaveText('雙重驗證')
+    await page.getByLabel('驗證碼').fill('111111')
+    await click('驗證並登入')
+    await expect(page.locator('.au-current-role')).toContainText(email)
+    assert.equal(registrations.length, 0)
+    if (invited) {
+      await click('啟用商家')
+    } else {
+      await click('申請商家')
+      await page.getByLabel('公司名稱', { exact: true }).fill(shop.company)
+      await page.getByLabel('聯絡人', { exact: true }).fill(shop.contact)
+      await click('送出申請')
+    }
+    await expect(page).toHaveURL(app + '/app')
+    await expect(page.locator('h1')).toHaveText(invited ? '初始設定' : '等待審核')
+    assert.deepEqual(registrations, [invited
+      ? { path: '/api/register/invited', body: {} }
+      : { path: '/api/register', body: { email, company: shop.company, contact: shop.contact } }])
+    await click('平台管理')
+    await expect(page).toHaveURL(app + '/admin')
+    await expect(page.getByRole('button', { name: '商家後台', exact: true })).toBeVisible()
+    assert.equal(registrations.length, 1)
+    assert.equal(passwordWrites, 0)
+    assert.equal(passwords.get(email), password)
+    assert.equal(authOtpRequests, beforeMail)
+  } finally {
+    passwords.delete(email)
+    await desktop.close()
   }
 }
 try {
@@ -724,9 +891,12 @@ try {
   await expect(p.getByRole('alert')).toContainText('沒有管理權限')
   await expect(p.locator('input[type=password]')).toHaveCount(0)
   assert.equal(authOtpRequests,beforeAuthOTP)
+  await testDualRoleAdmin()
+  await testAdminAddsShop(true)
+  await testAdminAddsShop(false)
   assert.deepEqual(errors, [])
   console.log(
-    'Live UI with mocked HTTP: PKCE signup, email OTP recovery, review, missing rates, first setup, autosave, pairing, first admin email setup, isolated admin sessions, login and recovery routing, admin MFA and no subscriptions passed.',
+    'Live UI with mocked HTTP: PKCE signup, email OTP recovery, review, missing rates, first setup, autosave, pairing, first admin email setup, isolated admin sessions, login and recovery routing, dual-role switching, admin MFA and no subscriptions passed.',
   )
 } finally {
   await browser.close()

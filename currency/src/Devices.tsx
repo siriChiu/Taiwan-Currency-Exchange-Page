@@ -377,7 +377,8 @@ export function Settings({ c, signOut, reset }: { c: Context; signOut: () => voi
 
           <button className="device-link" onClick={() => go('admin')}>
             <ShieldCheck size={18} />
-            <span>{t('平台管理員登入', 'Admin sign in', '管理者ログイン')}</span>
+            <span>{store.hasAdmin ? t('平台管理', 'Platform admin', '管理者') :
+              t('平台管理員登入', 'Admin sign in', '管理者ログイン')}</span>
             <ChevronRight size={16} />
           </button>
           <button className="device-link" onClick={signOut}>

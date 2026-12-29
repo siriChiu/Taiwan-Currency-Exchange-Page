@@ -34,7 +34,9 @@ test('AAL1 can check allowlist only. Worker constructs a new independent RPC req
     device = crypto.randomUUID(),
     sid = crypto.randomUUID()
   const claims = Buffer.from(
-    JSON.stringify({ sub: actor, session_id: sid, aal: 'aal1', role: 'authenticated' }),
+    JSON.stringify({ sub: actor, session_id: sid, aal: 'aal1', role: 'authenticated',
+      amr: [{ method: 'otp', timestamp: 1800000000 }, { method: 'password', timestamp: 1800000010 },
+        { method: 'totp', timestamp: 1800000020 }, { method: 'otp', timestamp: '1800000030' }] }),
   ).toString('base64url')
   const req = (path: string) =>
     request(path, {
@@ -58,6 +60,7 @@ test('AAL1 can check allowlist only. Worker constructs a new independent RPC req
     const body = JSON.parse(String(opts.body))
     assert.equal(body.action, 'admin_check')
     assert.equal(body.identity.mfa, false)
+    assert.equal(body.identity.emailOtpAt, 1800000000)
     calls++
     return Response.json({ result: { allowed: true } })
   })

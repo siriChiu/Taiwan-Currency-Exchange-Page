@@ -107,19 +107,27 @@ async function identify(env: Env, req: Request) {
   ensure(response.ok, 401, 'unauthorized')
   const user = object(await response.json())
   // Read session and assurance from exactly the token that GoTrue just verified.
-  const { sub, role, session_id, aal } = claims(auth)
+  const { sub, role, session_id, aal, amr } = claims(auth)
   ensure(
     uuid(user.id) && user.id === sub && role === 'authenticated' && uuid(session_id),
     401,
     'unauthorized',
   )
   ensure(typeof user.email === 'string' && user.email_confirmed_at, 403, 'unverified')
+  // Only a verified Auth token can supply proof of a recent email sign-in.
+  // A previous merchant password session must not claim a new admin invite.
+  const emailOtpAt = Array.isArray(amr) ? amr.reduce((latest, entry) => {
+    if (!entry || !['otp', 'magiclink', 'recovery'].includes(entry.method) ||
+        !Number.isSafeInteger(entry.timestamp)) return latest
+    return Math.max(latest, entry.timestamp)
+  }, 0) : 0
   return {
     email: user.email,
     actor: user.id,
     device,
     sid: session_id,
     mfa: aal === 'aal2',
+    ...(emailOtpAt ? { emailOtpAt } : {}),
     mode: 'manage',
   }
 }
@@ -163,6 +171,7 @@ async function rpc(env: Env, action: string, input: object, identity?: object) {
       invalid: 400,
       source_unavailable: 503,
       mfa_required: 403,
+      invite_verification_required: 403,
     }
     throw new Failure(errors[data.error] ?? 503, data.error)
   }

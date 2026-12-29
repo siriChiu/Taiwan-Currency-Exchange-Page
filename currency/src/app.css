@@ -1972,6 +1972,7 @@ body:has(.playback.no-paper),
 }
 .live-first > header {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
   margin-bottom: 16px;

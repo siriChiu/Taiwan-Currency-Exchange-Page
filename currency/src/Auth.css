@@ -264,7 +264,9 @@
 .cw-liveadmin .au-members .au-edit select { width:min(100%, 280px); }
 .cw-liveadmin .au-members .au-edit label { display:grid; gap:6px; }
 .cw-liveadmin .au-members .au-create small { font-weight:400; }
-.cw-liveadmin .au-current-role { font-size:.85rem; color:#66746f; margin:0 0 12px; }
+.cw-liveadmin .au-role-switch { display:flex; gap:10px; flex-wrap:wrap; align-items:center; justify-content:space-between; margin:0 0 16px; }
+.cw-liveadmin .au-current-role { font-size:.85rem; color:#66746f; margin:0; min-width:0; overflow-wrap:anywhere; }
+.cw-liveadmin .au-role-switch .btn { min-height:44px; }
 @media(max-width:600px) {
   .cw-liveadmin .au-members .au-summary { flex-wrap:wrap; }
   .cw-liveadmin .au-members .au-summary > .actions { width:100%; justify-content:flex-start; }

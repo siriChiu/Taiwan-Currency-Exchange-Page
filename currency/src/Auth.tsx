@@ -13,11 +13,12 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Store as StoreIcon,
 } from 'lucide-react'
 import QRCode from 'qrcode'
 import type { AdminPermission, Page, Store, Text } from './types'
 import { Mark } from './ui'
-import { api, client, live, logout, takeAdminInviteHash } from './live'
+import { adminSession, api, client, live, logout, takeAdminInviteHash } from './live'
 import { FeedStatus } from './FeedStatus'
 import { PlatformBanner } from './PlatformBanner'
 import { AdminMembers, roleNames } from './AdminMembers'
@@ -100,6 +101,7 @@ function Credentials({ register, admin, resumeAdmin, t, go, done, onDemoRegister
   const [enrollment, enroll] = useState<{ qr: string; key: string } | null>(null)
   const [returnPair, restorePair] = useState('')
   const [resuming, setResuming] = useState(Boolean(resumeAdmin))
+  const [checkExisting, setCheckExisting] = useState(false)
   const login = step === 'password',
     setPass = step === 'new-password',
     verify = step === 'code' || step === 'totp'
@@ -131,7 +133,7 @@ function Credentials({ register, admin, resumeAdmin, t, go, done, onDemoRegister
       : signup
       ? invited ? t('設定密碼並啟用', 'Set password and activate', 'パスワードを設定して有効化') : t('設定密碼並送審', 'Set password and submit', 'パスワードを設定して申請')
       : t('更新密碼', 'Update password', 'パスワードを変更'),
-    register: t('重新提交', 'Retry registration', '申請を再送信'),
+    register: checkExisting ? t('繼續', 'Continue', '続ける') : t('重新提交', 'Retry registration', '申請を再送信'),
     totp: t('驗證並登入', 'Verify and sign in', '認証してログイン'),
   }
   const message = {
@@ -149,9 +151,9 @@ function Credentials({ register, admin, resumeAdmin, t, go, done, onDemoRegister
       ? t('請輸入最新「密碼設定驗證碼」郵件的 8 位數。', 'Enter the 8 digits from the latest password setup email.', '最新のパスワード設定メールに記載の8桁を入力してください。')
       : t('請輸入最新郵件的 8 位數驗證碼。', 'Enter the 8-digit code from your latest email.', '最新のメールの8桁のコードを入力してください。'),
     'admin-link': t(
-      '接受邀請後，請設定密碼和雙重驗證，即可進入平台管理中心。',
-      'Accept your invitation, then set up a password and two-factor authentication to enter the admin center.',
-      '招待を承認し、パスワードと二要素認証を設定すると管理画面を利用できます。',
+      '已有商家帳號可沿用密碼。接受邀請後，請完成雙重驗證。',
+      'Keep your existing merchant password. Complete two-factor verification after accepting.',
+      '店舗のパスワードを引き続き使えます。招待を承認して二要素認証を行ってください。',
     ),
     'admin-access': t(
       '正在確認管理員權限。不需再次輸入驗證碼。',
@@ -163,7 +165,7 @@ function Credentials({ register, admin, resumeAdmin, t, go, done, onDemoRegister
       'Use at least 8 characters.',
       '8 文字以上で入力してください。',
     ),
-    register: t(
+    register: checkExisting ? t('沿用原帳號，無需變更密碼。', 'Keep your current sign-in and password.', '既存のアカウントとパスワードを使います。') : t(
       '密碼已設定，請重試提交公司資料。',
       'Your password was saved. Retry submitting company details.',
       'パスワードは保存されました。店舗情報を再送信してください。',
@@ -222,14 +224,33 @@ function Credentials({ register, admin, resumeAdmin, t, go, done, onDemoRegister
         if (!signup && /^[A-Z0-9]{12}$/.test(form.pair)) restorePair(form.pair)
         forgetPending()
         if (admin) await finishAdminEmail(auth, data.session?.access_token)
-        else advance('new-password')
+        else await finishShopEmail(data.session?.access_token, form)
       })
       .catch(() => warn(retry))
       .finally(() => spin(false))
   }, [])
+  async function finishShopEmail(token?: string, form?: PendingEmail) {
+    if (!signup) { advance('new-password'); return }
+    // Signup and recovery are separate. Never replace a platform password
+    // just to add a merchant membership. A failed lookup can be retried.
+    setCheckExisting(true)
+    advance('register')
+    if (!await adminSession(token)) {
+      setCheckExisting(false)
+      advance('new-password')
+      return
+    }
+    if (form?.invited ?? invited) await api('/register/invited', 'POST', {}, token)
+    else await api('/register', 'POST', {
+      email: form?.email ?? email.trim().toLowerCase(),
+      company: form?.company ?? company.trim(), contact: form?.contact ?? contact.trim(),
+    }, token)
+    done()
+  }
   async function requireAdminAccess(accessToken?: string) {
-    const access = await api<{ allowed: boolean }>('/admin/access', 'GET', undefined, accessToken)
+    const access = await api<{ allowed: boolean; hasMerchant?: boolean }>('/admin/access', 'GET', undefined, accessToken)
     if (access?.allowed !== true) throw Error('forbidden')
+    return access
   }
   // An OTP is consumed once GoTrue accepts it. A subsequent Worker/network
   // failure is NOT an OTP failure, and must not discard a verified session.
@@ -240,7 +261,11 @@ function Credentials({ register, admin, resumeAdmin, t, go, done, onDemoRegister
     forgetPending()
     code('')
     try {
-      await requireAdminAccess(accessToken)
+      const access = await requireAdminAccess(accessToken)
+      if (access.hasMerchant && emailFlow === 'admin-invite') {
+        await startAdminMfa(auth, true)
+        return
+      }
       advance('new-password')
     } catch (e) {
       if (e instanceof Error && (e.message === 'forbidden' || e.message === 'unverified')) {
@@ -258,9 +283,17 @@ function Credentials({ register, admin, resumeAdmin, t, go, done, onDemoRegister
   }
   useEffect(() => {
     if (!admin || !resumeAdmin || !client) return
-    // A verified password session was routed here from the merchant form.
-    // The server already confirmed active membership and still requires AAL2.
-    void startAdminMfa(client.auth, true).finally(() => setResuming(false))
+    const auth = client.auth
+    let active = true
+    void adminSession().then(async access => {
+      if (!active) return
+      if (access === 'verified') done()
+      else if (access === 'mfa') await startAdminMfa(auth, true)
+      else warn(t('這個帳號沒有管理權限。', 'Administrator access required.', '管理者権限が必要です。'))
+    }).catch(() => {
+      if (active) warn(t('請重新登入管理中心。', 'Please sign in again.', '再度ログインしてください。'))
+    }).finally(() => { if (active) setResuming(false) })
+    return () => { active = false }
   }, [])
   async function startAdminMfa(auth: NonNullable<typeof client>['auth'], continuing = false) {
     try {
@@ -293,6 +326,14 @@ function Credentials({ register, admin, resumeAdmin, t, go, done, onDemoRegister
       }
     } catch (e) {
       await auth.signOut({ scope: 'local' }).catch(() => {})
+      if (e instanceof Error && e.message === 'invite_verification_required') {
+        setEmailFlow('admin-invite')
+        code('')
+        advance('code')
+        warn(t('首次啟用請使用管理員邀請信中的連結或驗證碼。', 'Use the link or code in the admin invitation.', '管理者の招待メールを確認してください。'))
+        return
+      }
+      advance('password')
       warn(
         e instanceof Error && e.message === 'forbidden'
           ? t('這個帳號沒有管理權限。', 'Administrator access required.', '管理者権限が必要です。')
@@ -417,7 +458,11 @@ function Credentials({ register, admin, resumeAdmin, t, go, done, onDemoRegister
         forgetPending()
         code('')
         if (admin) await finishAdminEmail(auth, data.session?.access_token)
-        else advance('new-password')
+        else await finishShopEmail(data.session?.access_token)
+        return
+      }
+      if (step === 'register' && checkExisting) {
+        await finishShopEmail()
         return
       }
       if (setPass) {
@@ -755,13 +800,18 @@ function Credentials({ register, admin, resumeAdmin, t, go, done, onDemoRegister
   )
 }
 
-type AdminProps = Pick<AuthProps, 't'>
+type AdminProps = Pick<AuthProps, 't'> & { openShop: () => void }
 type MerchantInvitation = { company: string; contact: string; email: string; limit: number }
 const blankInvitation = (): MerchantInvitation => ({ company: '', contact: '', email: '', limit: 5 })
 
-export function LiveAdmin({ t }: AdminProps) {
+export function LiveAdmin({ t, openShop }: AdminProps) {
   const [permission, setPermission] = useState<AdminPermission | null>(null)
   const canEdit = !!permission && permission.role !== 'viewer'
+  const [applying, setApplying] = useState(false)
+  const [shopError, setShopError] = useState('')
+  const [company, setCompany] = useState('')
+  const [contact, setContact] = useState('')
+  const ownShop = (email: string) => email.trim().toLowerCase() === permission?.email.toLowerCase()
   const [invites, setInvites] = useState<MerchantInvitation[]>([])
   const [adding, setAdding] = useState(false)
   const [draft, setDraft] = useState<MerchantInvitation>(blankInvitation)
@@ -805,6 +855,8 @@ export function LiveAdmin({ t }: AdminProps) {
     setList([])
     setInvites([])
     setPermission(null)
+    setShopError('')
+    setApplying(false)
     Promise.all([api<Store[]>('/admin/companies'), api<MerchantInvitation[]>('/admin/invitations'), api<AdminPermission>('/admin/permissions')])
       .then(([data, invitations, permissions]) => {
         if (!active) return
@@ -830,9 +882,34 @@ export function LiveAdmin({ t }: AdminProps) {
   const filteredInvites = invites.filter((s) =>
     [s.company, s.email, s.contact].some((v) => v.toLowerCase().includes(query.toLowerCase().trim())),
   )
+  async function joinShop() {
+    if (!permission || busy) return
+    if (permission.hasMerchant) return openShop()
+    if (!permission.hasMerchantInvite && (!company.trim() || !contact.trim())) {
+      setShopError('請填寫公司名稱與聯絡人。')
+      return
+    }
+    pending(true)
+    setShopError('')
+    try {
+      if (permission.hasMerchantInvite) await api('/register/invited', 'POST', {})
+      else await api('/register', 'POST', { company: company.trim(), contact: contact.trim(), email: permission.email })
+      openShop()
+    } catch (e) {
+      const code = e instanceof Error ? e.message : ''
+      if (code === 'unauthorized' || code === 'unverified') onError(e)
+      else if (code === 'device_limit') setShopError('已達商家裝置上限。請先解除舊裝置。')
+      else if (code === 'conflict' || code === 'forbidden' || code === 'not_invited') setShopError('商家或邀請狀態已變更，請重新整理。')
+      else setShopError('暫時無法啟用商家，請重試。')
+    } finally { pending(false) }
+  }
   async function createMerchant(event: FormEvent) {
     event.preventDefault()
     if (!canEdit || busy || !Number.isInteger(draft.limit) || draft.limit < 1 || draft.limit > 100) return
+    if (ownShop(draft.email)) {
+      fail(permission?.hasMerchant ? '已經有商家帳號，請點「商家後台」。' : '請用頁首的商家按鈕，自己的商家須由其他管理員核准。')
+      return
+    }
     pending(true)
     fail('')
     show('')
@@ -918,7 +995,33 @@ export function LiveAdmin({ t }: AdminProps) {
           </button>
         </div>
       </div>
-      {permission && <p className="au-current-role">{roleNames[permission.role]} · {permission.email}</p>}
+      {permission && <>
+        <div className="au-role-switch">
+          <p className="au-current-role">{roleNames[permission.role]} · {permission.email}</p>
+          {permission.hasMerchant || permission.hasMerchantInvite
+            ? <button className="btn" disabled={busy} onClick={joinShop}>
+                <StoreIcon size={18} />{permission.hasMerchant ? t('商家後台', 'Merchant dashboard', '店舗管理') : t('啟用商家', 'Activate shop', '店舗を有効化')}
+              </button>
+            : <button className="btn" disabled={busy} aria-expanded={applying} onClick={() => {
+                setApplying(!applying)
+                setShopError('')
+                setAdding(false)
+              }}><StoreIcon size={18} />{t('申請商家', 'Apply for a shop', '店舗を申請')}</button>}
+        </div>
+        {applying && !permission.hasMerchant && !permission.hasMerchantInvite && <form className="au-create" onSubmit={e => {
+          e.preventDefault()
+          void joinShop()
+        }}>
+          <p className="muted">沿用此帳號與密碼，由其他管理員審核。</p>
+          <label>公司名稱<input className="field" required maxLength={80} value={company} onChange={e => setCompany(e.target.value)} /></label>
+          <label>聯絡人<input className="field" required maxLength={80} value={contact} onChange={e => setContact(e.target.value)} /></label>
+          <div className="actions">
+            <button className="btn" type="button" disabled={busy} onClick={() => { setApplying(false); setShopError('') }}>取消</button>
+            <button className="btn primary" type="submit" disabled={busy}>送出申請</button>
+          </div>
+        </form>}
+        {shopError && <p className="au-error" role="alert">{shopError}</p>}
+      </>}
       {permission?.role === 'super_admin' && !authDenied && <AdminMembers key={refresh} />}
       {permission && !busy && !authDenied && !error && <FeedStatus readOnly={!canEdit} />}
       {permission && !authDenied && <PlatformBanner key={refresh} readOnly={!canEdit} />}
@@ -938,6 +1041,8 @@ export function LiveAdmin({ t }: AdminProps) {
             </div>
             {canEdit && <button className="btn primary au-add" disabled={busy} onClick={() => {
               setAdding(!adding)
+              setApplying(false)
+              setShopError('')
               setDraft(blankInvitation())
               fail('')
               show('')
@@ -961,7 +1066,7 @@ export function LiveAdmin({ t }: AdminProps) {
               <label>聯絡人<input className="field" required maxLength={80} value={draft.contact} onChange={(e) => setDraft({ ...draft, contact: e.target.value })} /></label>
               <label>Email<input className="field" type="email" required maxLength={254} autoCapitalize="none" value={draft.email} onChange={(e) => setDraft({ ...draft, email: e.target.value })} /></label>
               <label>裝置上限（含管理裝置）<input className="field" type="number" min={1} max={100} required value={draft.limit || ''} onChange={(e) => setDraft({ ...draft, limit: Number(e.target.value) })} /></label>
-              <p className="muted">建立後直接核准。商家以 Email 驗證、設定密碼即可使用。</p>
+              <p className="muted">建立後直接核准。商家須驗證信箱，既有管理員可沿用原密碼。</p>
               <div className="actions">
                 <button className="btn" type="button" disabled={busy} onClick={() => setAdding(false)}>取消</button>
                 <button className="btn primary" type="submit" disabled={busy}><Check size={16} /> 建立並核准</button>
@@ -1018,7 +1123,8 @@ export function LiveAdmin({ t }: AdminProps) {
                     {c.approved ? '已核准' : '未核准'} · 登入裝置 {c.devices.length}／{c.limit} 台
                   </p>
                 </div>
-                {canEdit && <button
+                {ownShop(c.email) && <span className="muted">本人商家 · 由其他管理員管理</span>}
+                {canEdit && !ownShop(c.email) && <button
                   className="btn"
                   disabled={busy}
                   onClick={() => {
@@ -1033,7 +1139,7 @@ export function LiveAdmin({ t }: AdminProps) {
                   管理
                 </button>}
               </div>
-              {canEdit && selected?.email === c.email && (
+              {canEdit && !ownShop(c.email) && selected?.email === c.email && (
                 <div className="au-edit">
                   <label>
                     同時登入上限

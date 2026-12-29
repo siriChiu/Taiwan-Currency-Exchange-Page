@@ -30,7 +30,10 @@ test('Only MFA admins may pre-approve merchants; verified matching email claims 
     assert.equal((await call('merchant_invite_create', {...admin,mfa:false},invite)).error,'mfa_required')
     assert.equal((await call('merchant_invite_create', {...other,mfa:true},invite)).error,'forbidden')
     assert.equal((await call('merchant_invite_create', {...admin,sid:crypto.randomUUID()},invite)).error,'unauthorized')
-    assert.equal((await call('merchant_invite_create',admin,{...invite,email:'admin-invite@example.test'})).error,'conflict')
+    const alsoAdmin = { ...invite, email: 'admin-invite@example.test' }
+    assert.deepEqual((await call('merchant_invite_create', admin, alsoAdmin)).result, alsoAdmin)
+    assert.equal((await call('merchant_invite_cancel', admin, { email: alsoAdmin.email })).result.ok, true)
+    assert.equal((await pg.query('select * from cw.platform_admin_invites where claimed_at is null')).rows.length, 1)
     assert.equal((await call('merchant_invite_create',admin,{...invite,limit:0})).error,'invalid')
     assert.deepEqual((await call('merchant_invite_create',admin,invite)).result,invite)
     assert.deepEqual((await call('merchant_invites_list',admin)).result,[invite])

@@ -1,4 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
+import type { AdminPermission } from './types'
 
 export const live = import.meta.env.VITE_MODE === 'live'
 export let sourceFresh = !live
@@ -108,6 +109,19 @@ export async function api<T>(path: string, method = 'GET', body?: unknown, verif
   if (path === '/me' || path === '/register' || path === '/register/invited' || path === '/publication' || path === '/appearance')
     sourceFresh = response.headers.get('X-Source-Fresh') === '1'
   return result as T
+}
+
+// This endpoint only reads membership. Unlike /admin/access it cannot activate an invitation.
+export async function adminSession(token?: string): Promise<'verified' | 'mfa' | null> {
+  try {
+    const result = await api<AdminPermission>('/admin/permissions', 'GET', undefined, token)
+    if (result?.email && ['super_admin', 'admin', 'viewer'].includes(result.role)) return 'verified'
+    throw Error('service_error')
+  } catch (error) {
+    if (error instanceof Error && error.message === 'mfa_required') return 'mfa'
+    if (error instanceof Error && error.message === 'forbidden') return null
+    throw error
+  }
 }
 
 export async function logout(): Promise<void> {

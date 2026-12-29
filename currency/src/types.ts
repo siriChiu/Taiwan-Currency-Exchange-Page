@@ -1,6 +1,6 @@
 export type Lang = 'zh' | 'en' | 'ja'
 export type AdminRole = 'super_admin' | 'admin' | 'viewer'
-export type AdminPermission = { role: AdminRole; email: string }
+export type AdminPermission = { role: AdminRole; email: string; hasMerchant?: boolean; hasMerchantInvite?: boolean }
 export type AdminMember = AdminPermission & { status: 'active' | 'pending'; self: boolean }
 export type Text = (zh: string, en: string, ja: string) => string
 export type Rate = {
@@ -55,6 +55,7 @@ export type Plan = {
 }
 export type Device = { id: string; name: string; type: 'display' | 'manage'; last: number }
 export type Store = {
+  hasAdmin?: boolean
   accessMode?: 'approval'
   company: string
   contact: string

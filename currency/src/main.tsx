@@ -23,7 +23,7 @@ import {
 } from 'lucide-react'
 import './app.css'
 import { demoStore, initialCatalog } from './rates'
-import type { Store, Catalog, Context, Lang, Text, Page, BoardPatch, AdminPermission } from './types'
+import type { Store, Catalog, Context, Lang, Text, Page, BoardPatch } from './types'
 import { BoardWrites, nextBoard, type SaveState } from './board-save'
 import { Mark, Dialog, boardAccess } from './ui'
 import { Rates } from './RateManager'
@@ -33,7 +33,7 @@ import { Devices, Settings } from './Devices'
 import { Billing } from './Billing'
 import { Setup } from './Setup'
 import { Admin } from './Admin'
-import { api, logout, sourceFresh, live, client } from './live'
+import { adminSession, api, logout, sourceFresh, live, client } from './live'
 import { Auth, LiveAdmin } from './Auth'
 const paths: Record<Page, string> = {
   rates: '/app',
@@ -102,11 +102,23 @@ function App() {
     timer.current = window.setTimeout(() => note(''), 3300)
   }, [])
   const go = useCallback((p: Page) => {
+    if (live && p === 'admin' && boardStore.current.hasAdmin) {
+      if (writer.current?.pending) {
+        void writer.current.flush()
+        notify('正在儲存，請稍後切換')
+        return
+      }
+      // Recheck the current grant before showing any privileged information.
+      revision.current++
+      ready(false)
+      seen(0)
+      setResumeAdmin(true)
+    }
     if (p !== pageNow()) history.pushState(null, '', (offline ? '#' : '') + paths[p])
     route(p)
     alerts(false)
     window.scrollTo({ top: 0, behavior: 'instant' })
-  }, [])
+  }, [notify])
   const update = useCallback((s: Store) => {
     boardStore.current = s
     setStore(s)
@@ -129,10 +141,7 @@ function App() {
         // Check active membership only. /admin/access could consume an invitation.
         const originPage = pageNow()
         if (['admin', 'register', 'login'].includes(originPage)) return
-        const access = await api<AdminPermission>('/admin/permissions').then(
-          value => value?.email && ['super_admin', 'admin', 'viewer'].includes(value.role) ? 'verified' : null,
-          e => e instanceof Error && e.message === 'mfa_required' ? 'mfa' : null,
-        )
+        const access = await adminSession().catch(() => null)
         if (rev !== revision.current || pageNow() !== originPage) return
         if (access) {
           revision.current++
@@ -440,7 +449,18 @@ function App() {
         }}
       />
     )
-  if (showAdmin && live) return <div className="live-admin"><LiveAdmin t={t} /></div>
+  if (showAdmin && live) return <div className="live-admin"><LiveAdmin t={t} openShop={() => {
+    revision.current++
+    ready(false)
+    seen(0)
+    setError('')
+    go('rates')
+  }} /></div>
+  const platformButton = live && store.hasAdmin && (
+    <button className="btn" onClick={() => go('admin')}>
+      <ShieldCheck size={18} />{t('平台管理', 'Platform admin', '管理者')}
+    </button>
+  )
   if (!loaded)
     return (
       <div className="load">
@@ -456,7 +476,7 @@ function App() {
         </h2>
         {error && (
           <div className="flex">
-            {error === 'forbidden' && <button className="btn primary" onClick={() => go('admin')}>
+            {(error === 'forbidden' || error === 'device_limit') && <button className="btn primary" onClick={() => go('admin')}>
               {t('管理員登入', 'Admin sign in', '管理者ログイン')}
             </button>}
             <button className="btn" onClick={() => void load()}>
@@ -489,6 +509,7 @@ function App() {
             <RefreshCw size={18} />
             {t('查看進度', 'Check status', '状況を確認')}
           </button>
+          {platformButton}
           <button className="btn ghost" onClick={signOut}>
             {t('登出', 'Sign out', 'ログアウト')}
           </button>
@@ -508,6 +529,7 @@ function App() {
               <small>Currency</small>
             </div>
           </div>
+          {platformButton}
           <button className="btn" onClick={() => go('devices')}>
             <MonitorSmartphone size={18} />
             {t('裝置', 'Devices', '端末')}
@@ -550,7 +572,8 @@ function App() {
   ] as const
   const nav = (phone = false) =>
     links
-      .filter(([key], i) => (!live || key !== 'billing') && (phone ? [0, 1, 4].includes(i) : i !== 6))
+      .filter(([key], i) => (!live || key !== 'billing') &&
+        (phone ? [0, 1, 4].includes(i) : key !== 'admin' || (live && store.hasAdmin)))
       .map(([key, Icon, title, short], i) => (
         <div className="nav-wrap" key={key}>
           {!phone && (i === 0 || i === 3 || i === 6) && (
