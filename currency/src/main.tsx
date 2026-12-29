@@ -23,7 +23,7 @@ import {
 } from 'lucide-react'
 import './app.css'
 import { demoStore, initialCatalog } from './rates'
-import type { Store, Catalog, Context, Lang, Text, Page, BoardPatch } from './types'
+import type { Store, Catalog, Context, Lang, Text, Page, BoardPatch, AdminPermission } from './types'
 import { BoardWrites, nextBoard, type SaveState } from './board-save'
 import { Mark, Dialog, boardAccess } from './ui'
 import { Rates } from './RateManager'
@@ -92,6 +92,7 @@ function App() {
     [error, setError] = useState(''),
     [now, clock] = useState(Date.now)
   const [asAdmin, setAdmin] = useState(false)
+  const [resumeAdmin, setResumeAdmin] = useState(false)
   const [loggedIn, login] = useState<boolean>(() => live || stored('signedIn', true))
   const timer = useRef<number>(0),
     revision = useRef(0)
@@ -123,25 +124,50 @@ function App() {
     } catch (e) {
       if (rev !== revision.current) return
       const err = e instanceof Error ? e.message : 'error'
+      if (err === 'forbidden' && live && client) {
+        // A manager can arrive here through the ordinary login/reset form.
+        // Check active membership only. /admin/access could consume an invitation.
+        const originPage = pageNow()
+        if (['admin', 'register', 'login'].includes(originPage)) return
+        const access = await api<AdminPermission>('/admin/permissions').then(
+          value => value?.email && ['super_admin', 'admin', 'viewer'].includes(value.role) ? 'verified' : null,
+          e => e instanceof Error && e.message === 'mfa_required' ? 'mfa' : null,
+        )
+        if (rev !== revision.current || pageNow() !== originPage) return
+        if (access) {
+          revision.current++
+          ready(false)
+          seen(0)
+          setError('')
+          history.replaceState(null, '', paths.admin)
+          setResumeAdmin(access === 'mfa')
+          setAdmin(access === 'verified')
+          route('admin')
+          return
+        }
+      }
       if (['unauthorized', 'not_configured', 'not_registered', 'device_limit', 'forbidden'].includes(err))
         ready(false)
       setError(err)
     }
   }, [update])
   useEffect(() => {
-    if (page !== 'admin') setAdmin(false)
+    if (page !== 'admin') {
+      setAdmin(false)
+      setResumeAdmin(false)
+    }
     if (live && location.pathname.replace(/\/$/, '') === paths.billing)
       history.replaceState(null, '', paths.settings)
   }, [page])
   useEffect(() => {
     if (!live || !client) return
     // Supabase broadcasts account switches across tabs. Drop queued edits and
-    // hide the old merchant's view before using a different session.
+    // unmount either dashboard before using a different identity.
+    let previousUser: string | undefined
     const { data } = client.auth.onAuthStateChange((event, session) => {
-      const switched =
-        event === 'SIGNED_IN' &&
-        boardStore.current.accessMode === 'approval' &&
-        session?.user.email?.toLowerCase() !== boardStore.current.email.toLowerCase()
+      const user = session?.user.id
+      const switched = event === 'SIGNED_IN' && !!previousUser && user !== previousUser
+      previousUser = user
       if (event !== 'SIGNED_OUT' && !switched) return
       revision.current++
       writer.current?.cancel()
@@ -149,6 +175,7 @@ function App() {
       ready(false)
       seen(0)
       setAdmin(false)
+      setResumeAdmin(false)
       setError('unauthorized')
     })
     return () => data.subscription.unsubscribe()
@@ -375,13 +402,16 @@ function App() {
     return (
       <Auth
         admin={showAdmin}
+        resumeAdmin={showAdmin && resumeAdmin}
         register={page === 'register' || (live && error === 'not_registered' && page !== 'login')}
         go={go}
         t={t}
         done={() => {
           if (showAdmin) {
+            if (live) history.replaceState(null, '', paths.admin)
             ready(false)
             seen(0)
+            setResumeAdmin(false)
             setAdmin(true)
             return
           }
@@ -410,7 +440,7 @@ function App() {
         }}
       />
     )
-  if (showAdmin && live) return <div className="live-admin">{<LiveAdmin t={t} go={go} />}</div>
+  if (showAdmin && live) return <div className="live-admin"><LiveAdmin t={t} /></div>
   if (!loaded)
     return (
       <div className="load">
@@ -419,11 +449,16 @@ function App() {
           {error
             ? error === 'device_limit'
               ? t('已達裝置上限', 'Device limit reached', '端末上限に達しました')
-              : t('無法載入帳號', 'Unavailable', '接続できません')
+              : error === 'forbidden'
+                ? t('此帳號無法進入商家後台', 'Merchant access unavailable', '店舗の管理画面を利用できません')
+                : t('無法載入帳號', 'Unavailable', '接続できません')
             : t('正在確認帳號', 'Checking account', '確認中')}
         </h2>
         {error && (
           <div className="flex">
+            {error === 'forbidden' && <button className="btn primary" onClick={() => go('admin')}>
+              {t('管理員登入', 'Admin sign in', '管理者ログイン')}
+            </button>}
             <button className="btn" onClick={() => void load()}>
               {t('重試', 'Retry', '再試行')}
             </button>

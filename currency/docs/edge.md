@@ -36,7 +36,7 @@ curl 'http://localhost:8787/__scheduled?cron=*/5+*+*+*+*'
 
 ## 行情來源
 
-正式預設 `RATES_SOURCE=mirror`，沿用 [Streamlit 原版](https://github.com/siriChiu/Taiwan-Currency-Exchange-Page/blob/subscription_version/pages/currency_exchange.py#L301-L452) 的 haotool/app@data JSON 來源。同時讀取 jsDelivr 和 GitHub Raw，兩者共用上游。比對 `details[幣別].cash.buy` 和 `sourceQuotes`，採用最新的 `sourcePublishedAt`，保留字串精度。相同掛牌時間報價互相矛盾時，捨棄這組鏡像資料。鏡像無法使用或逾時才直連臺銀。指定 `RATES_SOURCE=bot` 會直接讀取[臺灣銀行牌告匯率](https://rate.bot.com.tw/xrt?Lang=zh-TW)的最新掛牌時間與現金買入欄。時間以臺北時區解析。19 種幣別須完整到齊，無價記為空值。來源回傳驗證頁、誤植欄位、過期或未來時間時，整批拒絕。掛牌超過兩小時會停止報價，即使休市亦同。中斷後不會代填示範價格。後台顯示最後成功批次的掛牌時間與幣別數，可補抓缺失的當期批次。已完成的批次不覆寫。
+正式預設 `RATES_SOURCE=mirror`，沿用 [Streamlit 原版](https://github.com/siriChiu/Taiwan-Currency-Exchange-Page/blob/subscribe_version/pages/currency_exchange.py#L301-L452) 的 haotool/app@data JSON 來源。同時讀取 jsDelivr 和 GitHub Raw，兩者共用上游。比對 `details[幣別].cash.buy` 和 `sourceQuotes`，採用最新的 `sourcePublishedAt`，保留字串精度。相同掛牌時間報價互相矛盾時，捨棄這組鏡像資料。鏡像無法使用或逾時才直連臺銀。指定 `RATES_SOURCE=bot` 會直接讀取[臺灣銀行牌告匯率](https://rate.bot.com.tw/xrt?Lang=zh-TW)的最新掛牌時間與現金買入欄。時間以臺北時區解析。19 種幣別須完整到齊，無價記為空值。來源回傳驗證頁、誤植欄位、過期或未來時間時，整批拒絕。掛牌超過兩小時會停止報價，即使休市亦同。中斷後不會代填示範價格。後台顯示最後成功批次的掛牌時間與幣別數，可補抓缺失的當期批次。已完成的批次不覆寫。
 
 看板留有「資料來源：臺灣銀行」及店家訂價說明，詳閱[臺銀引用說明](https://www.bot.com.tw/tw/footer/related-links/copyright-notice)。商用及收費前須核對授權範圍，行徽另行處理。若正式來源無法穩定提供資料或需要其他授權來源，將 `RATES_SOURCE` 明確切到 `json` 並設定 RATES_URL 與選用的 RATES_TOKEN。三種模式互斥，公開來源及臺銀直連不傳送供應商金鑰。公開 JSON 必須提供 sourcePublishedAt、fetchedAt、原始現鈔買入字串與一致的 details 鏡像欄位。19 幣資料的歷史觀測獨立存入 cw.rate_observations；過期觀測不會進 cw.batches，不會解除停報，也不會改寫原始掛牌時間。下列為 JSON 來源契約。
 
@@ -68,6 +68,7 @@ Worker 於每個 UTC 整點發起一次 HTTPS GET，不跟隨轉址。供應端�
 | GET /api/me | 登入時與每次同步讀取 | Store、X-Source-Fresh |
 | GET /api/config | 無需登入，只回傳用戶端公開設定 | url、key、accessMode |
 | GET /api/admin/access | 已驗證信箱且在管理員名單，可在 MFA 前確認資格 | allowed |
+| GET /api/admin/permissions | 僅查已啟用的管理員，不會核銷邀請。完成 MFA 才回傳角色和信箱 | role、email |
 | GET /api/admin/feed | 管理員與 MFA | observedAt、fresh、count、current |
 | POST /api/admin/feed | 管理員與 MFA，空物件，當期缺批才更新 | 同上 |
 | PUT /api/publication | pub、expectedId。忽略用戶端的基準、時間與新版本編號 | Store |
@@ -76,6 +77,8 @@ Worker 於每個 UTC 整點發起一次 HTTPS GET，不跟隨轉址。供應端�
 | PATCH /api/admin/companies/:email | 以 URL 編碼信箱指定公司，可分別更新 approved、limit、emblemAllowed | Store |
 
 商家行鎖保障名額分配及版本檢查。連線版不提供試用、訂閱、PayPal 或扣款端點。預設上限五台，可調 1 至 100 台。每個管理工作階段綁定一個裝置 UUID，45 秒未更新會釋放名額。相同瀏覽器多個分頁共享一個名額。播放端另以持久綁定計數，離線時仍保有位置以便重開機恢復。至少保留一席管理用，五席最多可綁四台播放端。若需下調至小於或等於已綁播放台數，請先解除部分綁定。其餘名額保留最近連線的管理工作階段。
+
+管理員使用 `/admin` 登入，登出後回到同一入口。若已啟用的管理員誤用商家登入或重設密碼，系統會核對目前權限，未完成雙重驗證時接續驗證。一般管理員與超級管理員可在不同瀏覽器同時登入。相同瀏覽器設定檔的分頁共用登入狀態。商家裝置上限不套用到管理中心。
 
 新批次在商家下一次讀取時帶入現行規則並提升版號。手動發布會從同一批基準重算並驗證正值，儲存最近 20 次手動發布前的內容。收到 409 conflict 須重新載入版本並核對差價。看板實際同步延遲取決於輪詢及網路。此版未接入 Durable Objects 或每台設備顯示回報。
 

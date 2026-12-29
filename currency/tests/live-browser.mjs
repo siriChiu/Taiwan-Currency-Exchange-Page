@@ -9,10 +9,15 @@ const app = 'https://board.example.test'
 const auth = 'https://fixture.supabase.co'
 const owner = 'shop@example.test',
   reviewer = 'admin@example.test'
-const user = { id: crypto.randomUUID(), email: owner, factors: [] }
-const session = () => ({
-  access_token: 'fixture-session',
-  refresh_token: 'fixture-refresh',
+// Browser contexts share server data, but never the current identity or AAL.
+const browserAccount = (email, adminRole, factors = []) => ({
+  user: { id: crypto.randomUUID(), email, factors },
+  adminRole, challenge: false, admins: 0, adminMeDenials: 0, mfaChecks: 0,
+})
+const primary = browserAccount(owner, 'super_admin')
+const session = (user) => ({
+  access_token: 'fixture-session-' + user.id,
+  refresh_token: 'fixture-refresh-' + user.id,
   expires_in: 3600,
   token_type: 'bearer',
   user,
@@ -75,8 +80,6 @@ let fresh = true,
   otpType = 'email',
   adminRecoveryRequested = false,
   merchantRecoveryRequested = false,
-  challenge = false,
-  admins = 0,
   enrolls = 0,
   failAdminAccessOnce = false,
   emailVerifications = 0,
@@ -84,7 +87,7 @@ let fresh = true,
 const passwords = new Map()
 const inviteLinks = new Map()
 const invitations = []
-let adminRole = 'super_admin', adminMail = 'accepted', adminInviteSends = 0, authOtpRequests = 0
+let adminMail = 'accepted', adminInviteSends = 0, authOtpRequests = 0
 const adminMembers = [
   {email:reviewer,role:'super_admin',status:'active',self:true},
   {email:'existing-admin@example.test',role:'admin',status:'active',self:false},
@@ -94,7 +97,9 @@ const firstBannerVersion = crypto.randomUUID()
 let bannerVersion = null, bannerImage = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZ1sAAAAASUVORK5CYII=','base64')
 const storeReply = () => fresh ? store : { ...store, history: [], pub: {...store.pub, rates:store.pub.rates.map(r => ({...r,base:''}))} }
 context.on('weberror', (e) => errors.push(e.error().message))
-await context.route('**/*', async (route) => {
+const intercept = (account) => async (route) => {
+  const { user } = account
+  const activeAdmin = adminMembers.some(r => r.email === user.email && r.status === 'active')
   const req = route.request(),
     url = new URL(req.url()),
     path = url.pathname
@@ -127,7 +132,11 @@ await context.route('**/*', async (route) => {
       registered = data.email === owner && data.company === store.company && data.contact === store.contact
       return response(store)
     }
-    if (path === '/api/me') return response(storeReply())
+    if (path === '/api/me') {
+      if (!activeAdmin) return response(storeReply())
+      account.adminMeDenials++
+      return response({error:'forbidden'}, 403)
+    }
     if (path === '/api/appearance') {
       const data = req.postDataJSON()
       if (data.expectedId !== store.pub.id || !store.approved) return response({error:'conflict'},409)
@@ -137,7 +146,7 @@ await context.route('**/*', async (route) => {
       return response(storeReply())
     }
     if (path === '/api/admin/banner') {
-      if (!challenge) return response({error:'mfa_required'},403)
+      if (!account.challenge) return response({error:'mfa_required'},403)
       if (req.method() === 'PUT') {
         const body = req.postDataJSON()
         assert.equal(body.authorized,true)
@@ -169,15 +178,21 @@ await context.route('**/*', async (route) => {
         return response({ error: 'service_error' }, 503)
       }
       const row = adminMembers.find(r=>r.email===user.email && r.status==='pending')
-      if (row) { row.status='active'; adminRole=row.role; return response({allowed:true}) }
-      return user.email === reviewer || adminMembers.some(r=>r.email===user.email&&r.status==='active') ? response({ allowed: true }) : response({ error: 'forbidden' }, 403)
+      if (row) { row.status='active'; account.adminRole=row.role; return response({allowed:true}) }
+      return activeAdmin ? response({ allowed: true }) : response({ error: 'forbidden' }, 403)
     }
     if (path === '/api/admin/feed')
       return response({ observedAt: null, fresh: false, current: false, count: 0 })
-    if (path === '/api/admin/permissions')
-      return challenge ? response({role:adminRole,email:user.email}) : response({error:'mfa_required'},403)
+    if (path === '/api/admin/permissions') {
+      if (!activeAdmin) return response({error:'forbidden'}, 403)
+      if (!account.challenge) {
+        account.mfaChecks++
+        return response({error:'mfa_required'}, 403)
+      }
+      return response({role:account.adminRole, email:user.email})
+    }
     if (path === '/api/admin/members') {
-      if (!challenge || adminRole !== 'super_admin') return response({error:'forbidden'},403)
+      if (!account.challenge || account.adminRole !== 'super_admin') return response({error:'forbidden'},403)
       if (req.method() === 'GET') return response(adminMembers)
       const data = req.postDataJSON()
       if (req.method() === 'POST') {
@@ -195,14 +210,14 @@ await context.route('**/*', async (route) => {
       return response({ok:true})
     }
     if (path === '/api/admin/members/resend') {
-      if (!challenge || adminRole!=='super_admin') return response({error:'forbidden'},403)
+      if (!account.challenge || account.adminRole!=='super_admin') return response({error:'forbidden'},403)
       const {email}=req.postDataJSON()
       if (!adminMembers.some(r=>r.email===email&&r.status==='pending')) return response({error:'not_found'},404)
       adminInviteSends++; otpEmail=email; otpType='email'
       return response({ok:true,mail:adminMail})
     }
     if (path === '/api/admin/invitations') {
-      if (!challenge) return response({ error: 'mfa_required' }, 403)
+      if (!account.challenge) return response({ error: 'mfa_required' }, 403)
       if (req.method() === 'POST') {
         const invitation = req.postDataJSON()
         invitations.push(invitation)
@@ -215,8 +230,8 @@ await context.route('**/*', async (route) => {
       return response(invitations)
     }
     if (path === '/api/admin/companies') {
-      admins++
-      return challenge ? response([store]) : response({ error: 'mfa_required' }, 403)
+      account.admins++
+      return account.challenge ? response([store]) : response({ error: 'mfa_required' }, 403)
     }
   }
   if (url.origin === auth) {
@@ -247,7 +262,7 @@ await context.route('**/*', async (route) => {
       if (url.searchParams.get('grant_type') === 'password' && passwords.get(data.email) !== data.password)
         return response({ code: 'invalid_credentials', msg: 'Invalid login credentials' }, 400)
       user.email = data.email || owner
-      return response(session())
+      return response(session(user))
     }
     if (path === '/auth/v1/verify') {
       emailVerifications++
@@ -258,12 +273,12 @@ await context.route('**/*', async (route) => {
           return response({ code: 'otp_expired', msg: 'Token has expired or is invalid' }, 403)
         inviteLinks.delete(data.token_hash)
         user.email = email
-        return response(session())
+        return response(session(user))
       }
       if (data.type !== otpType || !/^[0-9]{8}$/.test(data.token) || data.token === '00000000')
         return response({ code: 'otp_expired', msg: 'Token has expired or is invalid' }, 403)
       user.email = otpEmail || owner
-      return response(session())
+      return response(session(user))
     }
     if (path === '/auth/v1/user') {
       if (req.method() === 'PUT') {
@@ -272,7 +287,7 @@ await context.route('**/*', async (route) => {
       }
       return response(user)
     }
-    if (path === '/auth/v1/logout') { authLogouts++; return route.fulfill({ status: 204, headers }) }
+    if (path === '/auth/v1/logout') { account.challenge = false; authLogouts++; return route.fulfill({ status: 204, headers }) }
     if (path === '/auth/v1/factors') {
       enrolls++
       return response({
@@ -284,13 +299,14 @@ await context.route('**/*', async (route) => {
     if (path === '/auth/v1/factors/mock-factor/challenge')
       return response({ id: 'test-challenge', type: 'totp' })
     if (path === '/auth/v1/factors/mock-factor/verify') {
-      challenge = true
-      return response(session())
+      account.challenge = true
+      return response(session(user))
     }
   }
   errors.push(req.method() + ' ' + path)
   return response({ error: 'unhandled' }, 400)
-})
+}
+await context.route('**/*', intercept(primary))
 const p = await context.newPage()
 const button = (name) => p.getByRole('button', { name, exact: true })
 const heading = (name) => expect(p.locator('h1')).toHaveText(name)
@@ -301,6 +317,78 @@ const login = async (email, password = 'local-fixture') => {
 }
 const noBilling = async () =>
   expect(p.locator('body')).not.toContainText(/訂閱|付款|試用|查看方案|示範商家/)
+async function adminSignOut(page) {
+  await page.getByRole('button', { name: '登出', exact: true }).click()
+  await expect(page.locator('h1')).toHaveText('管理員登入')
+  await expect(page).toHaveURL(app + '/admin')
+}
+async function testSecondAdmin() {
+  const email = 'existing-admin@example.test'
+  const second = browserAccount(email, 'admin', [{ id: 'mock-factor', factor_type: 'totp', status: 'verified' }])
+  passwords.set(email, 'second-admin-fixture')
+  const other = await browser.newContext({ serviceWorkers: 'block', reducedMotion: 'reduce' })
+  other.setDefaultTimeout(8000)
+  other.on('weberror', (e) => errors.push(e.error().message))
+  await other.route('**/*', intercept(second))
+  const page = await other.newPage()
+  const click = (name) => page.getByRole('button', { name, exact: true }).click()
+  try {
+    // A saved invitation URL without a token must offer ordinary admin login.
+    await page.goto(app + '/admin?invite=1&utm_source=chatgpt.com')
+    await click('已有帳號？管理員登入')
+    await expect(page).toHaveURL(app + '/admin')
+    await expect(page.locator('h1')).toHaveText('管理員登入')
+    await page.getByLabel('Email').fill(email)
+    await page.locator('input[type=password]').fill(passwords.get(email))
+    await click('登入')
+    await expect(page.locator('h1')).toHaveText('雙重驗證')
+    await page.getByLabel('驗證碼').fill('111111')
+    await click('驗證並登入')
+    await expect(page.locator('.au-current-role')).toContainText(email)
+    // Reload a merchant bookmark with an already verified admin session.
+    await page.goto(app + '/app')
+    await expect(page.locator('.au-current-role')).toContainText(email)
+    await expect(page).toHaveURL(app + '/admin')
+    await adminSignOut(page)
+    await expect(p.locator('.au-current-role')).toContainText(reviewer)
+    for (const recover of [false, true]) {
+      // Reproduce both paths through the merchant form while the super-admin
+      // stays signed in. Neither path can reveal a merchant or skip MFA.
+      const before = second.admins
+      const denials = second.adminMeDenials
+      const checks = second.mfaChecks
+      await page.goto(app + '/login')
+      await page.getByLabel('Email').fill(email)
+      if (recover) {
+        await click('忘記密碼？')
+        await page.getByLabel('驗證碼').fill('12345678')
+        await click('驗證信箱')
+        await page.locator('input[type=password]').fill('new-second-admin-fixture')
+        await click('更新密碼')
+      } else {
+        await page.locator('input[type=password]').fill(passwords.get(email))
+        await click('登入')
+      }
+      await expect(page.locator('h1')).toHaveText('雙重驗證')
+      await expect(page).toHaveURL(app + '/admin')
+      if (recover) assert.equal(passwords.get(email), 'new-second-admin-fixture')
+      assert(second.adminMeDenials > denials && second.mfaChecks > checks)
+      assert.equal(second.admins, before)
+      await expect(page.locator('.cw-board, .au-enroll, .au-current-role')).toHaveCount(0)
+      await page.getByLabel('驗證碼').fill('111111')
+      await click('驗證並登入')
+      await expect(page.locator('.au-current-role')).toContainText(email)
+      await expect(page.locator('.au-members')).toHaveCount(0)
+      assert.equal(second.admins, before + 1)
+      await adminSignOut(page)
+      await expect(p.locator('.au-current-role')).toContainText(reviewer)
+      await expect(p.locator('.au-members')).toBeVisible()
+      assert(primary.challenge && !second.challenge)
+    }
+  } finally {
+    await other.close()
+  }
+}
 try {
   await p.goto(app + '/signup')
   await p.getByLabel('公司名稱').fill(store.company)
@@ -396,7 +484,7 @@ try {
   await login(owner, 'local-fixture-updated')
   await expect(p.getByRole('alert')).toContainText('沒有管理權限')
   assert.equal(enrolls, 0)
-  assert.equal(admins, 0)
+  assert.equal(primary.admins, 0)
   await button('首次設定／忘記密碼').click()
   await heading('管理員驗證信箱')
   await expect(p.getByLabel('公司名稱')).toHaveCount(0)
@@ -422,21 +510,22 @@ try {
   await heading('設定登入密碼')
   assert.equal(emailVerifications, beforeVerify + 1)
   assert.equal(authLogouts, beforeLogout)
-  assert.equal(admins, 0)
+  assert.equal(primary.admins, 0)
   await p.locator('input[type=password]').fill('local-fixture-admin')
   await button('更新密碼').click()
   await heading('設定驗證器')
   assert.equal(passwords.get(reviewer), 'local-fixture-admin')
   await expect(p.locator('.au-enroll img')).toBeVisible()
   assert.equal(enrolls, 1)
-  assert.equal(admins, 0)
+  assert.equal(primary.admins, 0)
   await p.getByLabel('驗證碼').fill('111111')
   await button('驗證並登入').click()
   await heading('平台管理中心')
   await expect(p.locator('body')).toContainText(store.company)
-  assert.equal(admins, 1)
+  assert.equal(primary.admins, 1)
   const management = p.locator('section.au-members[aria-label="管理員管理"]')
   await expect(management).toContainText('2 位管理員')
+  await testSecondAdmin()
   await management.getByRole('button',{name:'新增管理員'}).click()
   await management.getByLabel('管理員 Email').fill('new-admin@example.test')
   await management.getByLabel('管理員權限').selectOption('viewer')
@@ -497,20 +586,18 @@ try {
   await expect(p.locator('.au-item').filter({hasText:'新商家'})).toHaveCount(0)
   assert.equal(invitations.length,0)
   await noBilling()
-  await button('登出').click()
-  await heading('登入商家帳號')
-  challenge = false
-  user.factors = [{ id: 'mock-factor', factor_type: 'totp', status: 'verified' }]
+  await adminSignOut(p)
+  primary.user.factors = [{ id: 'mock-factor', factor_type: 'totp', status: 'verified' }]
   await p.goto(app + '/admin')
   await login(reviewer, 'local-fixture-admin')
   await heading('雙重驗證')
   await expect(p.locator('.au-enroll')).toHaveCount(0)
-  assert.equal(admins, 1)
+  assert.equal(primary.admins, 1)
   assert.equal(enrolls, 1)
   await p.getByLabel('驗證碼').fill('111111')
   await button('驗證並登入').click()
   await expect(p.locator('body')).toContainText(store.company)
-  assert.equal(admins, 2)
+  assert.equal(primary.admins, 2)
   await button('新增商家').click()
   await p.getByLabel('公司名稱').fill('受邀商家')
   await p.getByLabel('聯絡人').fill('林小姐')
@@ -520,10 +607,8 @@ try {
   await expect(p.locator('body')).toContainText('已核准 · 待啟用 · 上限 9 台')
   // Start a fresh authenticated session after the server changes the role.
   // Verify the actual DOM, including all write actions, after MFA.
-  await button('登出').click()
-  await heading('登入商家帳號')
-  adminRole = 'viewer'
-  challenge = false
+  await adminSignOut(p)
+  primary.adminRole = 'viewer'
   await p.goto(app + '/admin')
   await login(reviewer, 'local-fixture-admin')
   await heading('雙重驗證')
@@ -543,8 +628,7 @@ try {
   assert.equal(permissionsUI.adminPanels,0)
   assert.deepEqual(permissionsUI.writeButtons,[])
   assert.equal(permissionsUI.readPanels,true)
-  await button('登出').click()
-  await heading('登入商家帳號')
+  await adminSignOut(p)
   await p.goto(app + '/signup?invite=1')
   await heading('啟用商家帳號')
   await expect(p.getByLabel('公司名稱')).toHaveCount(0)
@@ -566,8 +650,7 @@ try {
   await heading('帳號與設定')
   await button('登出').click()
   await heading('登入商家帳號')
-  challenge=false
-  user.factors=[]
+  primary.user.factors=[]
   const invitedAdmin='received-admin@example.test'
   adminMembers.push({email:invitedAdmin,role:'viewer',status:'pending',self:false})
   otpEmail=invitedAdmin; otpType='email'
@@ -590,10 +673,8 @@ try {
   await expect(p.locator('.au-current-role')).toContainText('唯讀管理員')
   assert.equal(passwords.get(invitedAdmin),'invited-admin-fixture-password')
   assert.equal(authOtpRequests,beforeAuthOTP)
-  await button('登出').click()
-  await heading('登入商家帳號')
-  challenge=false
-  user.factors=[]
+  await adminSignOut(p)
+  primary.user.factors=[]
   const beforeLink = emailVerifications
   const linkedAdmin = 'linked-admin@example.test'
   const linkHash = 'b'.repeat(56)
@@ -620,9 +701,7 @@ try {
   await heading('平台管理中心')
   await expect(p.locator('.au-current-role')).toContainText('唯讀管理員')
   assert.equal(passwords.get(linkedAdmin),'linked-admin-fixture-password')
-  await button('登出').click()
-  await heading('登入商家帳號')
-  challenge=false
+  await adminSignOut(p)
   // Replay of a used link falls back to code entry without generating a new code.
   await p.goto(linkUrl)
   await heading('管理員邀請')
@@ -647,7 +726,7 @@ try {
   assert.equal(authOtpRequests,beforeAuthOTP)
   assert.deepEqual(errors, [])
   console.log(
-    'Live UI with mocked HTTP: PKCE signup, email OTP recovery, review, missing rates, first setup, autosave, pairing, first admin email setup, admin MFA and no subscriptions passed.',
+    'Live UI with mocked HTTP: PKCE signup, email OTP recovery, review, missing rates, first setup, autosave, pairing, first admin email setup, isolated admin sessions, login and recovery routing, admin MFA and no subscriptions passed.',
   )
 } finally {
   await browser.close()

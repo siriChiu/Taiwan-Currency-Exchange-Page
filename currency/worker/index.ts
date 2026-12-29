@@ -305,6 +305,13 @@ async function api(req: Request, env: Env, ctx?: Background) {
       return call('appearance', appearanceChange(await body()))
   }
   if (url.pathname.startsWith('/api/admin/')) {
+    if (!id.mfa && req.method === 'GET' && url.pathname === '/api/admin/permissions') {
+      // The read-only check distinguishes active admins needing MFA from
+      // everyone else, without claiming invitations. Never expose a role at AAL1.
+      ensure(env.CW_RPC_KEY, 503, 'not_configured')
+      await rpc(env, 'admin_permissions', {}, id)
+      throw new Failure(403, 'mfa_required')
+    }
     ensure(id.mfa, 403, 'mfa_required')
     ensure(env.CW_RPC_KEY, 503, 'not_configured')
     if (url.pathname === '/api/admin/permissions' && req.method === 'GET') return call('admin_permissions')

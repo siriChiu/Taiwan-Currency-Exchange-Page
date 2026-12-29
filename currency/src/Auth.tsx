@@ -26,6 +26,7 @@ import './Auth.css'
 type AuthProps = {
   register: boolean
   admin: boolean
+  resumeAdmin?: boolean
   t: Text
   go: (p: Page) => void
   done: () => void
@@ -75,7 +76,7 @@ export function Auth(props: AuthProps) {
   return <Credentials key={props.admin ? 'admin' : props.register ? 'register' : 'login'} {...props} />
 }
 
-function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps) {
+function Credentials({ register, admin, resumeAdmin, t, go, done, onDemoRegister }: AuthProps) {
   const signup = register && !admin
   const [invited, setInvited] = useState(live && signup && new URLSearchParams(location.search).get('invite') === '1')
   const receivedInvite = live && admin && new URLSearchParams(location.search).get('invite') === '1'
@@ -98,6 +99,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
     [busy, spin] = useState(false)
   const [enrollment, enroll] = useState<{ qr: string; key: string } | null>(null)
   const [returnPair, restorePair] = useState('')
+  const [resuming, setResuming] = useState(Boolean(resumeAdmin))
   const login = step === 'password',
     setPass = step === 'new-password',
     verify = step === 'code' || step === 'totp'
@@ -254,9 +256,15 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
       }
     }
   }
-  async function startAdminMfa(auth: NonNullable<typeof client>['auth']) {
+  useEffect(() => {
+    if (!admin || !resumeAdmin || !client) return
+    // A verified password session was routed here from the merchant form.
+    // The server already confirmed active membership and still requires AAL2.
+    void startAdminMfa(client.auth, true).finally(() => setResuming(false))
+  }, [])
+  async function startAdminMfa(auth: NonNullable<typeof client>['auth'], continuing = false) {
     try {
-      await requireAdminAccess()
+      if (!continuing) await requireAdminAccess()
       const factors = await auth.mfa.listFactors()
       if (factors.error) throw factors.error
       const totp = factors.data.totp.find((f) => f.status === 'verified')
@@ -504,6 +512,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
       spin(false)
     }
   }
+  if (resuming) return <main className="cw-auth" role="status">{t('正在確認管理員身分', 'Checking administrator access', '管理者権限を確認しています')}</main>
   return (
     <main className="cw-auth">
       <section className="panel au-card">
@@ -702,7 +711,7 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
                 {t('重新寄送', 'Resend code', 'コードを再送信')}{resendSeconds > 0 ? ` (${resendSeconds}s)` : ''}
               </button>
             )}
-            {(verify || step === 'admin-access') && (
+            {(verify || step === 'admin-access' || step === 'admin-link') && (
               <button
                 type="button"
                 className="btn ghost"
@@ -714,11 +723,17 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
                   } else forgetPending()
                   warn('')
                   code('')
-                  if (admin) setEmailFlow('recovery')
+                  if (admin) {
+                    history.replaceState(null, '', '/admin')
+                    setInviteHash(null)
+                    setEmailFlow('recovery')
+                  }
                   advance(signup ? 'email' : 'password')
                 }}
               >
-                {t('返回上一步', 'Go back', '戻る')}
+                {admin && receivedInvite && (step === 'code' || step === 'admin-link')
+                  ? t('已有帳號？管理員登入', 'Already activated? Admin sign in', '設定済みの方は管理者ログイン')
+                  : t('返回上一步', 'Go back', '戻る')}
               </button>
             )}
           </form>
@@ -740,11 +755,11 @@ function Credentials({ register, admin, t, go, done, onDemoRegister }: AuthProps
   )
 }
 
-type AdminProps = Pick<AuthProps, 't' | 'go'>
+type AdminProps = Pick<AuthProps, 't'>
 type MerchantInvitation = { company: string; contact: string; email: string; limit: number }
 const blankInvitation = (): MerchantInvitation => ({ company: '', contact: '', email: '', limit: 5 })
 
-export function LiveAdmin({ t, go }: AdminProps) {
+export function LiveAdmin({ t }: AdminProps) {
   const [permission, setPermission] = useState<AdminPermission | null>(null)
   const canEdit = !!permission && permission.role !== 'viewer'
   const [invites, setInvites] = useState<MerchantInvitation[]>([])
@@ -892,7 +907,7 @@ export function LiveAdmin({ t, go }: AdminProps) {
             onClick={async () => {
               try {
                 await logout()
-                go('login')
+                location.replace('/admin')
               } catch (e) {
                 onError(e)
               }
@@ -908,7 +923,7 @@ export function LiveAdmin({ t, go }: AdminProps) {
       {permission && !busy && !authDenied && !error && <FeedStatus readOnly={!canEdit} />}
       {permission && !authDenied && <PlatformBanner key={refresh} readOnly={!canEdit} />}
       {authDenied && (
-        <button className="btn" onClick={() => go('login')}>
+        <button className="btn" onClick={() => location.replace('/admin')}>
           返回登入
         </button>
       )}
